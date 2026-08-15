@@ -14,6 +14,25 @@ export {
   parseWorkflow,
   resolveSpecifier,
 } from './collect/index.js';
+export {
+  computeCoChange,
+  computeFileMetrics,
+  deriveCommands,
+  percentileRank,
+  quadrantOf,
+  reduce,
+  selectTopFiles,
+  REDUCE_SCHEMA_VERSION,
+} from './reduce/index.js';
+export type {
+  CoChangeCluster,
+  CommandFact,
+  FileMetrics,
+  LanguageSummary,
+  Quadrant,
+  ReducedRepo,
+  ReduceOptions,
+} from './reduce/types.js';
 export { git, gitOrNull, repoRoot, NotAGitRepoError } from './git.js';
 export { packForExtension, packs, tsJsPack } from './lang/tsjs.js';
 export { blankComments } from './lang/strip.js';

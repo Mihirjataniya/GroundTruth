@@ -4,6 +4,7 @@ import path from 'node:path';
 import { cac } from 'cac';
 import { collect } from './collect/index.js';
 import { NotAGitRepoError } from './git.js';
+import { reduce, type Quadrant, type ReducedRepo } from './reduce/index.js';
 import type { CollectResult } from './types.js';
 
 function version(): string {
@@ -46,9 +47,130 @@ cli
     }
   });
 
+cli
+  .command('reduce [dir]', 'Rank and compress the facts into one document (stage 2)')
+  .option('--out <file>', 'Write the reduced JSON to a file')
+  .option('--json', 'Print the reduced JSON to stdout instead of a summary')
+  .option('--top <n>', 'How many files to carry into the document', { default: 200 })
+  .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
+  .option('--since <date>', 'Only walk commits since this date')
+  .action(async (dir: string | undefined, options: Record<string, unknown>) => {
+    const target = path.resolve(dir ?? process.cwd());
+    const collected = await collect(target, {
+      maxCommits: Number(options.maxCommits),
+      since: options.since as string | undefined,
+    });
+    const reduced = reduce(collected, version(), { topFiles: Number(options.top) });
+
+    if (options.out) {
+      const outPath = path.resolve(String(options.out));
+      mkdirSync(path.dirname(outPath), { recursive: true });
+      writeFileSync(outPath, JSON.stringify(reduced, null, 2), 'utf8');
+      const kb = (Buffer.byteLength(JSON.stringify(reduced)) / 1024).toFixed(1);
+      process.stderr.write(`wrote ${outPath} (${kb} KB)\n`);
+    }
+
+    if (options.json) {
+      process.stdout.write(JSON.stringify(reduced, null, 2) + '\n');
+    } else if (!options.out) {
+      printReduced(reduced);
+    }
+  });
+
 cli.help();
 cli.version(version());
 cli.parse();
+
+/**
+ * Human-readable view of the reduced document.
+ *
+ * Files are grouped by quadrant rather than listed in one ranked order. A
+ * single list would be led by whichever axis spreads widest — churn — and the
+ * quiet foundation files, which are the ones a newcomer most needs pointing
+ * at, would sit at the bottom looking unimportant.
+ */
+function printReduced(r: ReducedRepo): void {
+  const w = (s: string) => process.stdout.write(s + '\n');
+  const size = (Buffer.byteLength(JSON.stringify(r)) / 1024).toFixed(1);
+
+  w('');
+  w(`${r.overview.name ?? '(unnamed)'}${r.overview.version ? `@${r.overview.version}` : ''}  ${r.stamp.head.slice(0, 12)}${r.stamp.dirty ? ' (dirty)' : ''}`);
+  w(
+    `${r.overview.trackedFiles} files, ${r.overview.commitsAnalysed} commits ` +
+      `${r.overview.firstCommitAt ?? '?'} .. ${r.overview.lastCommitAt ?? '?'}  •  document ${size} KB`,
+  );
+  w(
+    `languages: ${r.overview.languages
+      .slice(0, 6)
+      .map((l) => `${l.ext} ${l.files}`)
+      .join(', ')}`,
+  );
+
+  if (r.commands.length) {
+    w('');
+    w('how to build, test and run');
+    for (const c of r.commands.filter((x) => x.kind !== 'ci')) {
+      w(`  ${c.kind.padEnd(10)} ${c.command}`);
+    }
+    const ci = r.commands.filter((x) => x.kind === 'ci');
+    if (ci.length) {
+      w(`  ci — what the pipeline actually runs`);
+      for (const c of ci.slice(0, 8)) w(`    $ ${c.command}`);
+    }
+  }
+
+  const labels: Record<Quadrant, string> = {
+    'hot-core': 'HOT CORE — changes often, many files depend on it. Highest blast radius.',
+    bedrock: 'BEDROCK — rarely changes, many files depend on it. Read before touching.',
+    'active-edge': 'ACTIVE EDGE — changes often, little depends on it. Current feature work.',
+    periphery: 'PERIPHERY — quiet and self-contained.',
+  };
+
+  const unplaced = r.files.filter((f) => f.quadrant === null && f.fanIn !== null);
+  if (unplaced.length === r.files.filter((f) => f.fanIn !== null).length && unplaced.length > 0) {
+    w('');
+    w('files by raw numbers — no quadrant could be assigned, see gaps');
+    w(`  ${'commits'.padStart(7)} ${'fan-in'.padStart(6)}  file`);
+    for (const f of unplaced.slice(0, 15)) {
+      w(`  ${String(f.commits).padStart(7)} ${String(f.fanIn).padStart(6)}  ${f.path}`);
+    }
+  }
+
+  for (const q of ['hot-core', 'bedrock', 'active-edge'] as Quadrant[]) {
+    const files = r.files.filter((f) => f.quadrant === q).slice(0, 10);
+    if (!files.length) continue;
+    w('');
+    w(labels[q]);
+    w(`  ${'commits'.padStart(7)} ${'fan-in'.padStart(6)}  file`);
+    for (const f of files) {
+      w(`  ${String(f.commits).padStart(7)} ${String(f.fanIn ?? '-').padStart(6)}  ${f.path}`);
+    }
+    const total = r.overview.quadrantCounts[q];
+    if (total > files.length) w(`  … ${total - files.length} more in this group`);
+  }
+
+  if (r.coChange.length) {
+    w('');
+    w('these files change together — feature boundaries no import graph shows');
+    for (const cluster of r.coChange.slice(0, 6)) {
+      w(`  ${cluster.commits} commits, overlap ${cluster.strength}`);
+      for (const f of cluster.files) w(`      ${f}`);
+    }
+  }
+
+  const undeclared = r.externals.filter((e) => !e.declared && !e.builtin);
+  if (undeclared.length) {
+    w('');
+    w(`imported but declared nowhere: ${undeclared.map((e) => e.name).join(', ')}`);
+  }
+
+  if (r.gaps.length) {
+    w('');
+    w('gaps — what this document cannot tell you');
+    for (const g of r.gaps) w(`  [${g.kind}]${g.count !== undefined ? ` (${g.count})` : ''} ${g.detail}`);
+  }
+  w('');
+}
 
 /**
  * Human-readable dump of stage 1 output.
