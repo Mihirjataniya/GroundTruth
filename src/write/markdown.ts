@@ -1,7 +1,24 @@
 import type { ReducedRepo, Quadrant } from '../reduce/types.js';
 
-/** Kept small deliberately: this text is loaded into every agent session. */
+export interface BriefContext {
+  /** The agent-written standing brief. */
+  markdown: string;
+  /** Commit the brief was written from. */
+  head: string;
+  /** True when the repository has moved past that commit. */
+  stale: boolean;
+}
+
+/**
+ * Kept small deliberately: this text is loaded into every agent session.
+ *
+ * The limits tighten once a brief is present. The brief already names which
+ * files matter and why, so long ranked tables become the expensive half of a
+ * duplicate — and the budget is better spent on the half that came from
+ * reading the code.
+ */
 const AGENT_LIMITS = { bedrock: 12, hotCore: 12, activeEdge: 8, clusters: 6, commands: 8 };
+const BRIEFED_LIMITS = { bedrock: 5, hotCore: 5, activeEdge: 3, clusters: 3, commands: 8 };
 const HUMAN_LIMITS = { perQuadrant: 15, clusters: 10 };
 
 /**
@@ -13,9 +30,25 @@ const HUMAN_LIMITS = { perQuadrant: 15, clusters: 10 };
  * told nothing about a gap will fill it with a confident guess, which is the
  * exact failure this tool exists to prevent.
  */
-export function renderAgentBlock(r: ReducedRepo): string {
+export function renderAgentBlock(r: ReducedRepo, brief?: BriefContext | null): string {
   const out: string[] = [];
   const w = (s = '') => out.push(s);
+
+  // The brief goes first: it is the only part written by something that read
+  // the code, and an agent that reads nothing else should still get it.
+  if (brief) {
+    w(`## What a previous investigation found`);
+    w();
+    w(
+      `Written by an agent that read this codebase at \`${brief.head.slice(0, 12)}\`` +
+        `${brief.stale ? ' — **the repository has moved on since; treat this as a starting point, not current truth**' : ''}. ` +
+        `These are conclusions from reading, not measurements. The measured facts are below them.`,
+    );
+    w();
+    w(brief.markdown.trim());
+    w();
+    w(`---`);
+  }
 
   w(`## Repository map`);
   w();
@@ -33,7 +66,8 @@ export function renderAgentBlock(r: ReducedRepo): string {
     );
   }
 
-  const runnable = r.commands.filter((c) => c.kind !== 'ci').slice(0, AGENT_LIMITS.commands);
+  const limits = brief ? BRIEFED_LIMITS : AGENT_LIMITS;
+  const runnable = r.commands.filter((c) => c.kind !== 'ci').slice(0, limits.commands);
   if (runnable.length) {
     w();
     w(`### Commands`);
@@ -45,7 +79,7 @@ export function renderAgentBlock(r: ReducedRepo): string {
     }
   }
 
-  const bedrock = filesIn(r, 'bedrock', AGENT_LIMITS.bedrock);
+  const bedrock = filesIn(r, 'bedrock', limits.bedrock);
   if (bedrock.length) {
     w();
     w(`### Widely imported, rarely changed`);
@@ -58,7 +92,7 @@ export function renderAgentBlock(r: ReducedRepo): string {
     for (const f of bedrock) w(`- \`${f.path}\` — imported by ${plural(f.fanIn ?? 0, 'file')}, ${plural(f.commits, 'commit')}`);
   }
 
-  const hot = filesIn(r, 'hot-core', AGENT_LIMITS.hotCore);
+  const hot = filesIn(r, 'hot-core', limits.hotCore);
   if (hot.length) {
     w();
     w(`### Widely imported and still changing`);
@@ -68,7 +102,7 @@ export function renderAgentBlock(r: ReducedRepo): string {
     for (const f of hot) w(`- \`${f.path}\` — imported by ${plural(f.fanIn ?? 0, 'file')}, ${plural(f.commits, 'commit')}`);
   }
 
-  const edge = filesIn(r, 'active-edge', AGENT_LIMITS.activeEdge);
+  const edge = filesIn(r, 'active-edge', limits.activeEdge);
   if (edge.length) {
     w();
     w(`### Where work is happening now`);
@@ -82,7 +116,7 @@ export function renderAgentBlock(r: ReducedRepo): string {
     w();
     w(`Observed from history, not from imports. These files repeatedly move in the same commit.`);
     w();
-    for (const c of r.coChange.slice(0, AGENT_LIMITS.clusters)) {
+    for (const c of r.coChange.slice(0, limits.clusters)) {
       w(`- ${c.files.map((f) => `\`${f}\``).join(', ')} — ${plural(c.commits, 'commit')} together`);
     }
   }

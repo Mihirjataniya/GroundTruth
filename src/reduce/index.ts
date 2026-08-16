@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { CollectResult, Gap } from '../types.js';
 import { computeCoChange } from './cochange.js';
 import { deriveCommands } from './commands.js';
+import { summariseDocs } from './docs.js';
 import { computeFileMetrics, selectTopFiles } from './metrics.js';
 import {
   REDUCE_SCHEMA_VERSION,
@@ -158,6 +159,7 @@ export function reduce(
       quadrantCounts,
     },
     commands: deriveCommands(collected.tooling),
+    docs: summariseDocs(collected, metrics),
     entryPoints: collected.tooling.packages.flatMap((p) => p.entryPoints),
     files: selected,
     coChange: clusters,

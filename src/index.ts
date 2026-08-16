@@ -33,6 +33,21 @@ export type {
   ReducedRepo,
   ReduceOptions,
 } from './reduce/types.js';
+export {
+  sync,
+  check,
+  applyBlock,
+  readBlockSha,
+  renderBlock,
+  renderAgentBlock,
+  renderOrientation,
+  readConfig,
+  MalformedBlockError,
+  DATA_FILE,
+  DEFAULT_TARGETS,
+  ORIENTATION_FILE,
+} from './write/index.js';
+export type { WriteOptions, SyncResult, WrittenFile, CheckResult } from './write/index.js';
 export { git, gitOrNull, repoRoot, NotAGitRepoError } from './git.js';
 export { packForExtension, packs, tsJsPack } from './lang/tsjs.js';
 export { blankComments } from './lang/strip.js';

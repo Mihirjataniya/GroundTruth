@@ -82,6 +82,27 @@ export interface PackageSummary {
   version: string | null;
 }
 
+/**
+ * A documentation file, with the one thing that decides whether to trust it.
+ *
+ * Documentation is increasingly what people actually read instead of code, so
+ * it is high-value input for an agent — but it rots silently, and a confident
+ * README describing an architecture that moved on is worse than none. The
+ * commit gap between a doc's last edit and the code's is measurable, so it is
+ * measured rather than left to the reader to wonder about.
+ */
+export interface DocFact {
+  path: string;
+  bytes: number | null;
+  lastChangedAt: string | null;
+  /** Commits that touched anything since this document was last edited. */
+  commitsSince: number;
+  /** Sits at the repository root or a package root, rather than buried. */
+  topLevel: boolean;
+  /** Matches a conventional documentation name (README, ARCHITECTURE, DEPLOYMENT, …). */
+  conventional: boolean;
+}
+
 export interface LanguageSummary {
   ext: string;
   files: number;
@@ -125,6 +146,8 @@ export interface ReducedRepo {
     quadrantCounts: Record<Quadrant, number>;
   };
   commands: CommandFact[];
+  /** Documentation found in the repository, ranked by likely signal. */
+  docs: DocFact[];
   entryPoints: EntryPointFact[];
   /** Ranked files, most significant first. Truncated to a budget; truncation is recorded in gaps. */
   files: FileMetrics[];

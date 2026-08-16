@@ -4,16 +4,30 @@ import path from 'node:path';
 import { cac } from 'cac';
 import { collect, collectRepoMeta } from './collect/index.js';
 import { gitOrNull, NotAGitRepoError } from './git.js';
+import { fileURLToPath } from 'node:url';
+import { buildPlan, renderPlan, FINDINGS_DIR } from './plan/index.js';
+import { installSkill, portableInstruction } from './skill/index.js';
 import { reduce, type Quadrant, type ReducedRepo } from './reduce/index.js';
 import type { CollectResult } from './types.js';
 import {
   check,
   sync,
+  readBrief,
+  stampBrief,
   MalformedBlockError,
+  BRIEF_FILE,
   DATA_FILE,
   DEFAULT_TARGETS,
   ORIENTATION_FILE,
+  PLAN_FILE,
 } from './write/index.js';
+
+/** Write a repo-relative file, creating its directory. */
+function writeInto(root: string, relative: string, content: string): void {
+  const full = path.join(root, relative);
+  mkdirSync(path.dirname(full), { recursive: true });
+  writeFileSync(full, content, 'utf8');
+}
 
 function version(): string {
   try {
@@ -111,6 +125,11 @@ cli
     });
     const reduced = reduce(collected, version(), { topFiles: Number(options.top) });
 
+    // Stamped before the block is built, so the brief embedded downstream
+    // carries the commit it actually describes.
+    if (options.dryRun !== true) stampBrief(collected.repo.root, reduced.stamp.head);
+    const brief = readBrief(collected.repo.root, reduced.stamp.head);
+
     const result = sync(collected.repo.root, reduced, {
       targets,
       dryRun: options.dryRun === true,
@@ -123,12 +142,104 @@ cli
     for (const file of result.written) {
       w(`  ${file.outcome.padEnd(10)} ${file.path}  (${(file.bytes / 1024).toFixed(1)} KB)`);
     }
+    if (brief) {
+      w('');
+      w(
+        brief.stale
+          ? `note: the standing brief was written at ${brief.head.slice(0, 12)} and the repository has moved on.`
+          : `included the standing brief from ${BRIEF_FILE}.`,
+      );
+    } else {
+      w('');
+      w(`note: no ${BRIEF_FILE} yet — run \`/groundtruth onboard\` so an agent writes one.`);
+    }
     if (collected.repo.dirty) {
       w('');
       w('note: the working tree has uncommitted changes, so the stamped commit does not');
       w('      describe the files currently on disk.');
     }
     w('');
+  });
+
+cli
+  .command('onboard [dir]', 'Gather facts and generate the investigation for an agent to run')
+  .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
+  .option('--since <date>', 'Only walk commits since this date')
+  .action(async (dir: string | undefined, options: Record<string, unknown>) => {
+    const target = path.resolve(dir ?? process.cwd());
+    const collected = await collect(target, {
+      maxCommits: Number(options.maxCommits),
+      since: options.since as string | undefined,
+      ignoreDirtyPaths: [DATA_FILE, ORIENTATION_FILE, PLAN_FILE, ...DEFAULT_TARGETS],
+    });
+    const reduced = reduce(collected, version());
+    const root = collected.repo.root;
+
+    const facts = JSON.stringify(reduced, null, 2);
+    writeInto(root, DATA_FILE, facts);
+    const plan = renderPlan(buildPlan(reduced));
+    writeInto(root, PLAN_FILE, plan);
+    // Created up front so the agent writes findings into somewhere that exists.
+    mkdirSync(path.join(root, FINDINGS_DIR), { recursive: true });
+
+    const w = (s: string) => process.stdout.write(s + '\n');
+    w('');
+    w(`facts   ${DATA_FILE}  (${(Buffer.byteLength(facts) / 1024).toFixed(1)} KB)`);
+    w(`plan    ${PLAN_FILE}  (${(Buffer.byteLength(plan) / 1024).toFixed(1)} KB)`);
+    w(`        ${buildPlan(reduced).phases.length} phases · ${reduced.overview.trackedFiles} files · ${reduced.overview.commitsAnalysed} commits analysed`);
+    w('');
+    w('Nothing has been investigated yet — that is your agent\'s job. Give it:');
+    w('');
+    w(`  ${portableInstruction(PLAN_FILE)}`);
+    w('');
+    w('In Claude Code, `/groundtruth onboard` does this automatically.');
+    w('');
+  });
+
+cli
+  .command('install', 'Install the agent skill so a trigger works in any repository')
+  .option('--command <cmd>', 'Command the skill should invoke', { default: 'npx groundtruth' })
+  .option('--local', 'Point the skill at this checkout instead of the published package')
+  .action((options: Record<string, unknown>) => {
+    const command = options.local
+      ? `node ${path.resolve(fileURLToPath(new URL('.', import.meta.url)), 'cli.js').replace(/\\/g, '/')}`
+      : String(options.command);
+    const result = installSkill(command);
+
+    const w = (s: string) => process.stdout.write(s + '\n');
+    w('');
+    w(`${result.outcome.padEnd(10)} ${result.path}`);
+    w(`invokes    ${result.command}`);
+    w('');
+    w('Trigger it from any repository with `/groundtruth onboard`.');
+    w('');
+  });
+
+cli
+  .command('plan [dir]', 'Write the investigation plan for an agent to carry out')
+  .option('--out <file>', 'Where to write the plan', { default: '.groundtruth/plan.md' })
+  .option('--stdout', 'Print the plan instead of writing it')
+  .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
+  .action(async (dir: string | undefined, options: Record<string, unknown>) => {
+    const target = path.resolve(dir ?? process.cwd());
+    const collected = await collect(target, {
+      maxCommits: Number(options.maxCommits),
+      ignoreDirtyPaths: [DATA_FILE, ORIENTATION_FILE, PLAN_FILE, ...DEFAULT_TARGETS],
+    });
+    const reduced = reduce(collected, version());
+    const markdown = renderPlan(buildPlan(reduced));
+
+    if (options.stdout) {
+      process.stdout.write(markdown);
+      return;
+    }
+    const outPath = path.resolve(collected.repo.root, String(options.out));
+    mkdirSync(path.dirname(outPath), { recursive: true });
+    writeFileSync(outPath, markdown, 'utf8');
+    process.stdout.write(
+      `wrote ${path.relative(collected.repo.root, outPath).replace(/\\/g, '/')} ` +
+        `(${(Buffer.byteLength(markdown) / 1024).toFixed(1)} KB)\n`,
+    );
   });
 
 cli

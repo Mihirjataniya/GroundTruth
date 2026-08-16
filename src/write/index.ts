@@ -2,14 +2,18 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import type { ReducedRepo } from '../reduce/types.js';
 import { applyBlock, readBlockSha, renderBlock, type BlockOutcome } from './block.js';
-import { renderAgentBlock, renderOrientation } from './markdown.js';
+import { BRIEF_FILE } from '../plan/types.js';
+import { renderAgentBlock, renderOrientation, type BriefContext } from './markdown.js';
 
 export * from './block.js';
 export { renderAgentBlock, renderOrientation } from './markdown.js';
+export type { BriefContext } from './markdown.js';
 
 export const DEFAULT_TARGETS = ['CLAUDE.md', 'AGENTS.md'];
 export const DATA_FILE = '.groundtruth/repo.json';
 export const ORIENTATION_FILE = 'ORIENTATION.md';
+export { BRIEF_FILE } from '../plan/types.js';
+export const PLAN_FILE = '.groundtruth/plan.md';
 const CONFIG_FILE = '.groundtruth.json';
 
 export interface WriteOptions {
@@ -71,7 +75,7 @@ export function sync(root: string, reduced: ReducedRepo, opts: WriteOptions = {}
   }
 
   const block = renderBlock(
-    renderAgentBlock(reduced),
+    renderAgentBlock(reduced, readBrief(root, reduced.stamp.head)),
     reduced.stamp.head,
     reduced.stamp.headDate?.slice(0, 10) ?? 'unknown',
   );
@@ -183,6 +187,56 @@ export async function check(
     currentSha,
     detail: `Up to date with ${currentSha.slice(0, 12)}.`,
   };
+}
+
+/**
+ * Read the standing brief an agent wrote, if there is one.
+ *
+ * The brief is stamped with the commit it was written from, so a reader can
+ * tell a current conclusion from one made against code that has since moved.
+ * Presenting a stale conclusion as current is the one way this file becomes
+ * worse than having no brief at all.
+ */
+export function readBrief(root: string, currentSha: string): BriefContext | null {
+  const file = path.join(root, BRIEF_FILE);
+  if (!existsSync(file)) return null;
+
+  const raw = readFileSync(file, 'utf8');
+  // Deliberately permissive about what a stamp looks like. A stricter pattern
+  // that failed to match would fall through to "current", which is the
+  // dangerous direction — a stale conclusion presented as fresh is worse than
+  // no brief at all. Any token that differs from HEAD counts as moved on.
+  const stamped = /<!--\s*groundtruth:brief sha=(\S+)\s*-->/.exec(raw);
+  const head = stamped?.[1] ?? currentSha;
+
+  return {
+    markdown: raw.replace(/<!--\s*groundtruth:brief[^>]*-->\s*/g, '').trim(),
+    head,
+    stale: head !== currentSha,
+  };
+}
+
+/**
+ * Stamp a newly written brief with the commit it describes.
+ *
+ * Only ever stamps a brief that has none. The stamp records when an agent
+ * wrote the conclusions, and re-stamping on every sync would mark a
+ * months-old brief as current every time the tool ran — silently destroying
+ * the one signal that tells a reader the conclusions predate the code.
+ *
+ * Written here rather than asked of the agent because an agent that forgets
+ * the stamp produces a brief that claims to be current forever, and the tool
+ * already knows the commit.
+ */
+export function stampBrief(root: string, sha: string): boolean {
+  const file = path.join(root, BRIEF_FILE);
+  if (!existsSync(file)) return false;
+
+  const raw = readFileSync(file, 'utf8');
+  if (/<!--\s*groundtruth:brief sha=\S+\s*-->/.test(raw)) return false;
+
+  writeFileSync(file, `<!-- groundtruth:brief sha=${sha} -->\n${raw.trimStart()}`, 'utf8');
+  return true;
 }
 
 /** Files groundtruth writes itself, which therefore never count as source drift. */
