@@ -4,6 +4,7 @@ import {
   isHighSignal,
   percentileRank,
   quadrantOf,
+  quantileValue,
   rankAmongNonZero,
   selectTopFiles,
 } from '../src/reduce/metrics.js';
@@ -62,24 +63,43 @@ describe('quadrantOf', () => {
   });
 });
 
+describe('quantileValue', () => {
+  it('returns a value that actually occurs', () => {
+    expect(quantileValue([1, 1, 2, 3, 8], 0.75)).toBe(3);
+    expect(quantileValue([1, 1, 1, 1, 8], 0.75)).toBe(1);
+  });
+
+  it('handles an empty population', () => {
+    expect(quantileValue([], 0.75)).toBe(0);
+  });
+});
+
 describe('isHighSignal', () => {
-  it('accepts a file in the top quartile', () => {
-    expect(isHighSignal(9, 0.8, 40, 0.75)).toBe(true);
+  it('accepts a file well above the quantile value', () => {
+    expect(isHighSignal(9, [1, 1, 2, 3, 4, 9, 40], 0.75)).toBe(true);
   });
 
-  it('rejects a file with none of the signal, whatever the distribution', () => {
-    expect(isHighSignal(0, 1, 0, 0.75)).toBe(false);
+  it('rejects a file with none of the signal', () => {
+    expect(isHighSignal(0, [1, 2, 40], 0.75)).toBe(false);
   });
 
-  it('accepts a file close to the maximum even when too few peers exist to rank it', () => {
-    // The real failure this fixes: nine files, three with dependents. A file
-    // imported by five of them ranked at the 67th percentile and was reported
-    // as one that little depends on.
-    expect(isHighSignal(5, 0.667, 7, 0.75)).toBe(true);
+  it('never calls a single importer load-bearing, however flat the distribution', () => {
+    // The failure seen on a real component library: most imported files were
+    // imported exactly once, so by rank a single importer sat in the top
+    // quartile and every such file was reported as load-bearing foundation.
+    const flat = [...Array.from({ length: 40 }, () => 1), 2, 3, 4, 5, 8];
+    expect(isHighSignal(1, flat, 0.75)).toBe(false);
+    expect(isHighSignal(8, flat, 0.75)).toBe(true);
+  });
+
+  it('accepts a file close to the maximum when too few peers exist to rank it', () => {
+    // Nine files, three with dependents. A file imported by five of them must
+    // not be reported as one that little depends on.
+    expect(isHighSignal(5, [1, 5, 7], 0.75)).toBe(true);
   });
 
   it('does not admit a distant file just because the maximum is small', () => {
-    expect(isHighSignal(1, 0.333, 7, 0.75)).toBe(false);
+    expect(isHighSignal(1, [1, 5, 7], 0.75)).toBe(false);
   });
 });
 
@@ -87,7 +107,14 @@ function collected(over: Partial<CollectResult> = {}): CollectResult {
   return {
     schemaVersion: 1,
     collectedAt: '2026-01-01T00:00:00.000Z',
-    repo: { root: '/r', head: 'abc', branch: 'main', shallow: false, dirty: false },
+    repo: {
+      root: '/r',
+      head: 'abc',
+      branch: 'main',
+      shallow: false,
+      dirty: false,
+      headDate: '2023-11-14T00:00:00Z',
+    },
     files: [
       { path: 'src/types.ts', ext: '.ts', bytes: 100 },
       { path: 'src/hot.ts', ext: '.ts', bytes: 100 },
@@ -208,6 +235,21 @@ describe('selectTopFiles', () => {
     ];
     const picked = selectTopFiles(metrics, 6);
     expect(picked.map((m) => m.path)).toContain('foundation.ts');
+  });
+
+  it('leads the foundation list with the most depended-upon file', () => {
+    // Bedrock has low churn by definition, so letting churn contribute to the
+    // ordering pushed the most depended-upon file down the list.
+    const heavy = { ...make('seo.ts', 'bedrock', 0.01), fanIn: 8, commits: 1 };
+    const lighter = { ...make('meteor.ts', 'bedrock', 0.4), fanIn: 4, commits: 2 };
+    const picked = selectTopFiles([lighter, heavy], 10);
+    expect(picked[0]!.path).toBe('seo.ts');
+  });
+
+  it('leads the active-edge list with the busiest file', () => {
+    const busy = { ...make('sidebar.ts', 'active-edge', 0.99), fanIn: 1, commits: 26 };
+    const quieter = { ...make('routes.ts', 'active-edge', 0.6), fanIn: 1, commits: 10 };
+    expect(selectTopFiles([quieter, busy], 10)[0]!.path).toBe('sidebar.ts');
   });
 
   it('returns everything when under budget', () => {

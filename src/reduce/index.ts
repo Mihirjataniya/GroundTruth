@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { CollectResult, Gap } from '../types.js';
 import { computeCoChange } from './cochange.js';
 import { deriveCommands } from './commands.js';
@@ -68,6 +69,19 @@ export function reduce(
     });
   }
 
+  // Stated as a gap because it is genuinely something the document cannot
+  // tell you. An earlier version labelled high fan-in "the highest-risk place
+  // to make a mistake", which asserts a consequence nothing here measures: a
+  // shared icon component and a shared auth store score identically, and one
+  // of them breaking is cosmetic while the other loses a session.
+  if (metrics.some((m) => (m.fanIn ?? 0) > 0)) {
+    gaps.push({
+      kind: 'reach-not-severity',
+      detail:
+        'Import counts measure how far a change travels, not how much damage it does. A widely imported UI component and a widely imported auth store are indistinguishable here. Judge severity from the code itself.',
+    });
+  }
+
   const quadrantCounts: Record<Quadrant, number> = {
     'hot-core': 0,
     bedrock: 0,
@@ -104,9 +118,24 @@ export function reduce(
   }
 
   const timestamps = collected.commits.map((c) => c.at).filter((t) => t > 0);
-  const rootPkg =
-    collected.tooling.packages.find((p) => p.path === 'package.json') ??
-    collected.tooling.packages[0];
+  const rootPkg = collected.tooling.packages.find((p) => p.path === 'package.json');
+
+  // With no manifest at the root there is no package that speaks for the whole
+  // repository, so the directory name is used rather than borrowing the
+  // identity of one sub-package.
+  const repoName = rootPkg?.name ?? path.basename(collected.repo.root) ?? null;
+
+  const packages = [...collected.tooling.packages]
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map((p) => ({ path: p.path, name: p.name, version: p.version }));
+
+  if (!rootPkg && packages.length > 1) {
+    gaps.push({
+      kind: 'no-root-manifest',
+      detail: `This repository has ${packages.length} packages (${packages.map((p) => p.name ?? p.path).join(', ')}) and no manifest at the root, so it has no single declared name or version. "${repoName}" is the directory name.`,
+      count: packages.length,
+    });
+  }
 
   return {
     schemaVersion: REDUCE_SCHEMA_VERSION,
@@ -114,12 +143,13 @@ export function reduce(
       head: collected.repo.head,
       branch: collected.repo.branch,
       dirty: collected.repo.dirty,
-      generatedAt: new Date().toISOString(),
+      headDate: collected.repo.headDate,
       toolVersion,
     },
     overview: {
-      name: rootPkg?.name ?? null,
+      name: repoName,
       version: rootPkg?.version ?? null,
+      packages,
       trackedFiles: collected.files.length,
       commitsAnalysed: collected.commits.length,
       firstCommitAt: timestamps.length ? isoDate(Math.min(...timestamps)) : null,

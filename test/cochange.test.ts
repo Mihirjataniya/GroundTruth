@@ -115,6 +115,35 @@ describe('deriveCommands', () => {
     expect(commands.find((c) => c.kind === 'test')!.command).toBe('pnpm test');
   });
 
+  it('reports commands from every package, not just the first', () => {
+    // A repository with client/ and server/ side by side has no root manifest.
+    // Describing only one of them left half the project undocumented, with
+    // nothing to indicate the other half existed.
+    const base = tooling().packages[0]!;
+    const commands = deriveCommands({
+      packages: [
+        { ...base, path: 'client/package.json', name: 'client', scripts: { dev: 'vite' } },
+        { ...base, path: 'server/package.json', name: 'server', scripts: { dev: 'nodemon' } },
+      ],
+      workflows: [],
+      unparsed: [],
+    });
+    expect(commands.map((c) => `${c.directory}:${c.command}`)).toEqual([
+      'client:pnpm dev',
+      'server:pnpm dev',
+    ]);
+  });
+
+  it('records which directory a command runs in', () => {
+    const base = tooling().packages[0]!;
+    const commands = deriveCommands({
+      packages: [{ ...base, path: 'server/package.json' }],
+      workflows: [],
+      unparsed: [],
+    });
+    expect(commands[0]!.directory).toBe('server');
+  });
+
   it('does not guess which unconventionally named script is the build', () => {
     // Deciding `compile:prod` is "the build" is a judgement, and judgements
     // belong to the stage that reasons, not the one that reports.
@@ -126,27 +155,43 @@ describe('deriveCommands', () => {
     for (const c of deriveCommands(tooling())) expect(c.evidence).toBeTruthy();
   });
 
-  it('splits multi-line CI steps into separate commands', () => {
+  it('keeps a CI run block as one script', () => {
+    // Splitting on newlines turned a deploy script into "commands" like
+    // `set -euo pipefail`, a bare `EOF`, and backslash continuation lines —
+    // none of which run alone, all presented as though they did.
+    const script = [
+      'set -euo pipefail',
+      '# a comment that is not a command',
+      "read -r -d '' REMOTE <<'EOF' || true",
+      'echo hello',
+      'EOF',
+    ].join('\n');
+
     const commands = deriveCommands(
       tooling({
         workflows: [
           {
-            path: '.github/workflows/ci.yml',
-            name: 'CI',
+            path: '.github/workflows/deploy.yml',
+            name: 'Deploy',
             triggers: ['push'],
             jobs: [
               {
-                id: 'test',
+                id: 'deploy',
                 name: null,
                 runsOn: 'ubuntu-latest',
-                steps: [{ name: null, uses: null, run: 'pnpm install\npnpm test' }],
+                steps: [{ name: 'Run it', uses: null, run: script }],
               },
             ],
           },
         ],
       }),
     );
-    const ci = commands.filter((c) => c.kind === 'ci').map((c) => c.command);
-    expect(ci).toEqual(['pnpm install', 'pnpm test']);
+
+    const ci = commands.filter((c) => c.kind === 'ci');
+    expect(ci).toHaveLength(1);
+    expect(ci[0]!.command).toBe(
+      ['set -euo pipefail', "read -r -d '' REMOTE <<'EOF' || true", 'echo hello', 'EOF'].join('\n'),
+    );
+    expect(ci[0]!.evidence).toContain('deploy.yml');
   });
 });

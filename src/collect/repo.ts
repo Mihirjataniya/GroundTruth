@@ -2,6 +2,24 @@ import { git, gitOrNull, repoRoot } from '../git.js';
 import type { Gap, RepoMeta } from '../types.js';
 
 /**
+ * Read `git status --porcelain`, ignoring paths the caller owns.
+ *
+ * Porcelain v1 lines are two status characters, a space, then the path; a
+ * rename is `old -> new`, of which the new path is the one that matters.
+ */
+function isDirty(status: string, ignore: string[]): boolean {
+  for (const line of status.split('\n')) {
+    if (line.trim() === '') continue;
+    const raw = line.slice(3).trim();
+    const arrow = raw.lastIndexOf(' -> ');
+    const p = (arrow === -1 ? raw : raw.slice(arrow + 4)).replace(/^"|"$/g, '');
+    const ignored = ignore.some((i) => p === i || p.startsWith(i.endsWith('/') ? i : `${i}/`));
+    if (!ignored) return true;
+  }
+  return false;
+}
+
+/**
  * Identity and trustworthiness of the checkout itself.
  *
  * `shallow` and `dirty` are collected because they bound how much the rest of
@@ -9,7 +27,10 @@ import type { Gap, RepoMeta } from '../types.js';
  * signal, and a dirty tree means the HEAD stamp does not describe what is
  * actually on disk.
  */
-export async function collectRepoMeta(dir: string): Promise<{ meta: RepoMeta; gaps: Gap[] }> {
+export async function collectRepoMeta(
+  dir: string,
+  ignoreDirtyPaths: string[] = [],
+): Promise<{ meta: RepoMeta; gaps: Gap[] }> {
   const root = await repoRoot(dir);
   const gaps: Gap[] = [];
 
@@ -34,7 +55,7 @@ export async function collectRepoMeta(dir: string): Promise<{ meta: RepoMeta; ga
   }
 
   const status = (await gitOrNull(root, ['status', '--porcelain'])) ?? '';
-  const dirty = status.trim().length > 0;
+  const dirty = isDirty(status, ignoreDirtyPaths);
   if (dirty) {
     gaps.push({
       kind: 'dirty-worktree',
@@ -42,5 +63,9 @@ export async function collectRepoMeta(dir: string): Promise<{ meta: RepoMeta; ga
     });
   }
 
-  return { meta: { root, head, branch, shallow, dirty }, gaps };
+  const headDate = head
+    ? ((await gitOrNull(root, ['log', '-1', '--format=%cI', head]))?.trim() || null)
+    : null;
+
+  return { meta: { root, head, branch, shallow, dirty, headDate }, gaps };
 }

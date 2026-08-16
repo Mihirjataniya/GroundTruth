@@ -31,6 +31,20 @@ describe('parsePackageManifest', () => {
     expect(manifest!.dependencies).toEqual(['cac', 'execa']);
   });
 
+  it('accepts an entry path without a ./ prefix', () => {
+    // `"main": "dist/index.js"` is legal and common. Requiring the prefix made
+    // the entry vanish entirely — not even recorded as pointing at unbuilt
+    // output, which is the silent failure this tool exists to avoid.
+    const { manifest } = parsePackageManifest(
+      JSON.stringify({ name: 'srv', main: 'dist/index.js' }),
+      'server/package.json',
+      isTracked,
+    );
+    expect(manifest!.entryPoints).toEqual([
+      { field: 'main', path: 'server/dist/index.js', tracked: false },
+    ]);
+  });
+
   it('marks entry points that point at build output', () => {
     const { manifest } = parsePackageManifest(
       JSON.stringify({ name: 'demo', main: './dist/index.js', types: './src/index.ts' }),

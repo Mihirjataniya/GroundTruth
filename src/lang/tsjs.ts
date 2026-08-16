@@ -4,34 +4,36 @@ import type { LanguagePack } from './types.js';
 /**
  * Every form that names another module.
  *
- * Regex rather than a parser, per the design: it is enough to find specifiers,
- * costs nothing to run, and needs no compile step. Comments are blanked before
- * these run, so the only remaining false-positive source is an import-shaped
- * string literal — rare, and it would produce an unresolved specifier rather
- * than a wrong edge.
- */
-/**
- * Statement forms are anchored to the start of a line.
+ * Regex rather than a parser, per the design: enough to find specifiers, costs
+ * nothing to run, needs no compile step. Comments are blanked before these
+ * run, so the only remaining false-positive source is an import-shaped string
+ * literal. Two rules keep those from producing wrong edges:
  *
- * Without the anchor, the word "import" ending a sentence inside a string —
- * `it('does not mistake import.meta for a dynamic import', () => {` — reads as
- * a side-effect import whose specifier runs to the next quote, producing an
- * edge to something that was never imported. An import statement that is not
- * at the start of its line is vanishingly rare; a false edge is a lie, while a
- * missed one only makes fan-in conservative.
+ * Statement forms are anchored to the start of a line. Without the anchor, the
+ * word "import" ending a sentence inside a string — `'…for a dynamic import'`
+ * — reads as a side-effect import whose specifier runs to the next quote. An
+ * import statement not at the start of its line is vanishingly rare, and a
+ * false edge is a lie while a missed one only makes fan-in conservative.
+ *
+ * And a specifier can never span a line break. Without that rule, an import
+ * inside a code sample in a string ran past its closing quote and swallowed
+ * the lines after it — one real project produced a "specifier" containing a
+ * newline and a block of JSX.
  */
+const SPEC = String.raw`([^'"\n]+)`;
+
 const PATTERNS: RegExp[] = [
   // import x from 'y' / export { a } from 'y' / import type { T } from 'y'
-  /^[ \t]*(?:import|export)\b[^;'"()]*?\bfrom\s*['"]([^'"]+)['"]/gm,
+  new RegExp(String.raw`^[ \t]*(?:import|export)\b[^;'"()]*?\bfrom\s*['"]${SPEC}['"]`, 'gm'),
   // import 'y'  (side-effect only)
-  /^[ \t]*import\s*['"]([^'"]+)['"]/gm,
+  new RegExp(String.raw`^[ \t]*import\s*['"]${SPEC}['"]`, 'gm'),
   // export * from 'y' / export * as ns from 'y'
-  /^[ \t]*export\s*\*\s*(?:as\s+[\w$]+\s*)?from\s*['"]([^'"]+)['"]/gm,
+  new RegExp(String.raw`^[ \t]*export\s*\*\s*(?:as\s+[\w$]+\s*)?from\s*['"]${SPEC}['"]`, 'gm'),
   // import('y') — dynamic, genuinely mid-expression so it cannot be anchored.
   // `import.meta` cannot match: the paren is required.
-  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  new RegExp(String.raw`\bimport\s*\(\s*['"]${SPEC}['"]\s*\)`, 'g'),
   // require('y')
-  /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  new RegExp(String.raw`\brequire\s*\(\s*['"]${SPEC}['"]\s*\)`, 'g'),
 ];
 
 export const tsJsPack: LanguagePack = {

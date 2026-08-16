@@ -12,12 +12,22 @@ export const REDUCE_SCHEMA_VERSION = 1;
  * the shared helpers and types a newcomer would otherwise reinvent badly. Low
  * churn is never evidence that something is dead.
  */
+/**
+ * These names describe *reach*, never importance or risk.
+ *
+ * Fan-in counts imports. It cannot tell an icon component imported by twenty
+ * files from an auth store imported by twenty files: one breaks loudly at
+ * compile time and looks wrong, the other breaks quietly in production and
+ * loses someone's session. Separating those needs knowledge of what the code
+ * does, which is exactly the kind of thing this tool must not invent — so the
+ * output reports how far a change travels and leaves severity to the reader.
+ */
 export type Quadrant =
-  /** Changes often, many files depend on it. Every edit here is high-blast-radius. */
+  /** Changes often and is widely imported. A change to it reaches many files. */
   | 'hot-core'
-  /** Rarely changes, many files depend on it. The foundation; read before touching. */
+  /** Rarely changes, widely imported. Settled shared code. */
   | 'bedrock'
-  /** Changes often, little depends on it. Where features are actively being built. */
+  /** Changes often, little imports it. Where features are actively being built. */
   | 'active-edge'
   /** Neither. The outer edge of the project. */
   | 'periphery';
@@ -57,9 +67,19 @@ export interface CoChangeCluster {
 export interface CommandFact {
   /** 'build', 'test', 'lint', 'start', 'dev', or 'ci'. */
   kind: string;
+  /** May span several lines: a CI `run:` block is one script, not a list. */
   command: string;
-  /** Where this came from, e.g. 'package.json scripts.test'. Nothing here is inferred. */
+  /** Repo-relative directory the command runs in. '' means the repository root. */
+  directory: string;
+  /** Where this came from, e.g. 'server/package.json scripts.test'. Nothing here is inferred. */
   evidence: string;
+}
+
+export interface PackageSummary {
+  /** Repo-relative path to the manifest. */
+  path: string;
+  name: string | null;
+  version: string | null;
 }
 
 export interface LanguageSummary {
@@ -70,17 +90,33 @@ export interface LanguageSummary {
 
 export interface ReducedRepo {
   schemaVersion: number;
-  /** Identifies exactly what this describes, so staleness is detectable. */
+  /**
+   * Identifies exactly what this describes, so staleness is detectable.
+   *
+   * Deliberately carries no wall-clock time. Every field here is a property of
+   * the repository, which makes the whole document reproducible: the same
+   * commit always produces byte-identical output, so re-running changes
+   * nothing unless the code actually changed.
+   */
   stamp: {
     head: string;
     branch: string | null;
     dirty: boolean;
-    generatedAt: string;
+    /** Commit date of HEAD, not the time this ran. */
+    headDate: string | null;
     toolVersion: string;
   };
   overview: {
+    /**
+     * Repository name. Taken from a root manifest when there is one, otherwise
+     * from the directory the repository lives in — naming the whole project
+     * after whichever sub-package sorted first described a monorepo as if the
+     * other half of it did not exist.
+     */
     name: string | null;
     version: string | null;
+    /** Every package found, so a monorepo is visibly a monorepo. */
+    packages: PackageSummary[];
     trackedFiles: number;
     commitsAnalysed: number;
     firstCommitAt: string | null;

@@ -27,7 +27,7 @@ export { collectRepoMeta } from './repo.js';
  * `gaps`.
  */
 export async function collect(dir: string, opts: CollectOptions = {}): Promise<CollectResult> {
-  const { meta, gaps: repoGaps } = await collectRepoMeta(dir);
+  const { meta, gaps: repoGaps } = await collectRepoMeta(dir, opts.ignoreDirtyPaths ?? []);
 
   // History does not depend on the file list, so it runs alongside it.
   const [{ files, gaps: fileGaps }, history] = await Promise.all([

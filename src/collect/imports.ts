@@ -54,10 +54,12 @@ export type Resolution =
  * lost: every branch either produces a path that exists in the repository or
  * an explicit reason it could not. There is no fallback that invents an edge.
  */
-export function resolveSpecifier(fromFile: string, spec: string, ctx: ResolveContext): Resolution {
-  if (spec.startsWith('node:')) {
-    return { kind: 'external', name: spec, builtin: true, declared: true };
+export function resolveSpecifier(fromFile: string, rawSpec: string, ctx: ResolveContext): Resolution {
+  if (rawSpec.startsWith('node:')) {
+    return { kind: 'external', name: rawSpec, builtin: true, declared: true };
   }
+
+  const spec = stripBundlerQuery(rawSpec);
 
   // Relative — the common case, and the only one that needs no configuration.
   if (spec.startsWith('./') || spec.startsWith('../')) {
@@ -178,6 +180,20 @@ function matchAlias(config: AliasConfig, spec: string): { matched: boolean; targ
     }
   }
   return { matched: false, targets: [] };
+}
+
+/**
+ * Drop a bundler query suffix.
+ *
+ * Vite, webpack and Rollup all accept `./Thing.tsx?raw`, `?url`, `?worker`,
+ * `?inline` and similar, which change how the module is loaded but not which
+ * file is meant. Left in place they resolve to nothing, so a real dependency
+ * on a real file is reported as missing — one project had seven imports of
+ * files that plainly existed disappear this way.
+ */
+function stripBundlerQuery(spec: string): string {
+  const q = spec.indexOf('?');
+  return q > 0 ? spec.slice(0, q) : spec;
 }
 
 /** 'lodash/fp' -> 'lodash', '@scope/pkg/sub' -> '@scope/pkg'. */

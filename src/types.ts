@@ -23,6 +23,13 @@ export interface RepoMeta {
   shallow: boolean;
   /** True when HEAD has uncommitted changes — the stamp does not describe the working tree. */
   dirty: boolean;
+  /**
+   * Commit date of HEAD, ISO. Used instead of wall-clock time anywhere the
+   * output records when it describes: a generated-at timestamp would make
+   * every run differ from the last, so the files could never settle and every
+   * sync would show a change even when nothing about the repository had moved.
+   */
+  headDate: string | null;
 }
 
 export interface FileFact {
@@ -212,6 +219,15 @@ export interface CollectOptions {
   maxCommits?: number;
   /** Passed through to `git log --since`, e.g. '2 years ago'. */
   since?: string;
+  /**
+   * Paths excluded when deciding whether the working tree is dirty.
+   *
+   * groundtruth's own output would otherwise make the tree dirty the moment it
+   * ran, which changes the recorded gaps, which changes the generated files —
+   * so a second run would always differ from the first and the output could
+   * never settle.
+   */
+  ignoreDirtyPaths?: string[];
   /**
    * Ceiling on total file-changes (one commit touching ten files is ten).
    *

@@ -2,10 +2,18 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { cac } from 'cac';
-import { collect } from './collect/index.js';
-import { NotAGitRepoError } from './git.js';
+import { collect, collectRepoMeta } from './collect/index.js';
+import { gitOrNull, NotAGitRepoError } from './git.js';
 import { reduce, type Quadrant, type ReducedRepo } from './reduce/index.js';
 import type { CollectResult } from './types.js';
+import {
+  check,
+  sync,
+  MalformedBlockError,
+  DATA_FILE,
+  DEFAULT_TARGETS,
+  ORIENTATION_FILE,
+} from './write/index.js';
 
 function version(): string {
   try {
@@ -77,6 +85,70 @@ cli
     }
   });
 
+cli
+  .command('sync [dir]', 'Write the facts into the repository (stage 4)')
+  .option('--targets <list>', 'Comma-separated files to receive the generated block', {
+    default: DEFAULT_TARGETS.join(','),
+  })
+  .option('--dry-run', 'Show what would change without writing anything')
+  .option('--no-orientation', `Skip ${ORIENTATION_FILE}`)
+  .option('--top <n>', 'How many files to carry into the document', { default: 200 })
+  .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
+  .option('--since <date>', 'Only walk commits since this date')
+  .action(async (dir: string | undefined, options: Record<string, unknown>) => {
+    const target = path.resolve(dir ?? process.cwd());
+    const targets = String(options.targets)
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    const collected = await collect(target, {
+      maxCommits: Number(options.maxCommits),
+      since: options.since as string | undefined,
+      // Its own output must not register as repository drift, or the generated
+      // files would differ on every run and never settle.
+      ignoreDirtyPaths: [DATA_FILE, ORIENTATION_FILE, ...targets],
+    });
+    const reduced = reduce(collected, version(), { topFiles: Number(options.top) });
+
+    const result = sync(collected.repo.root, reduced, {
+      targets,
+      dryRun: options.dryRun === true,
+      skipOrientation: options.orientation === false,
+    });
+
+    const w = (s: string) => process.stdout.write(s + '\n');
+    w('');
+    w(result.dryRun ? 'dry run — nothing was written' : `wrote into ${collected.repo.root}`);
+    for (const file of result.written) {
+      w(`  ${file.outcome.padEnd(10)} ${file.path}  (${(file.bytes / 1024).toFixed(1)} KB)`);
+    }
+    if (collected.repo.dirty) {
+      w('');
+      w('note: the working tree has uncommitted changes, so the stamped commit does not');
+      w('      describe the files currently on disk.');
+    }
+    w('');
+  });
+
+cli
+  .command('check [dir]', 'Fail if the generated files no longer match HEAD')
+  .action(async (dir: string | undefined) => {
+    const target = path.resolve(dir ?? process.cwd());
+    const { meta } = await collectRepoMeta(target);
+    const result = await check(meta.root, meta.head, meta.dirty, async (from, to) => {
+      const out = await gitOrNull(meta.root, ['diff', '--name-only', `${from}..${to}`]);
+      return out === null ? null : out.split('\n').filter(Boolean);
+    });
+
+    process.stdout.write(`${result.reason}: ${result.detail}\n`);
+    // Only a genuine mismatch fails. A dirty tree means there is uncommitted
+    // work, not that the map is wrong — and since sync's own output leaves the
+    // tree dirty until it is committed, failing on it would make this useless
+    // in the pre-commit hook it exists to serve.
+    if (result.reason === 'stale' || result.reason === 'missing') process.exitCode = 1;
+  });
+
 cli.help();
 cli.version(version());
 cli.parse();
@@ -106,23 +178,33 @@ function printReduced(r: ReducedRepo): void {
       .join(', ')}`,
   );
 
+  if (r.overview.packages.length > 1) {
+    w('');
+    w(`packages  ${r.overview.packages.map((p) => `${p.path} (${p.name ?? 'unnamed'})`).join(', ')}`);
+  }
+
   if (r.commands.length) {
     w('');
     w('how to build, test and run');
     for (const c of r.commands.filter((x) => x.kind !== 'ci')) {
-      w(`  ${c.kind.padEnd(10)} ${c.command}`);
+      w(`  ${c.kind.padEnd(10)} ${c.command}${c.directory ? `   [in ${c.directory}/]` : ''}`);
     }
     const ci = r.commands.filter((x) => x.kind === 'ci');
-    if (ci.length) {
-      w(`  ci — what the pipeline actually runs`);
-      for (const c of ci.slice(0, 8)) w(`    $ ${c.command}`);
+    for (const c of ci.slice(0, 4)) {
+      w('');
+      w(`  ci — ${c.evidence}`);
+      for (const line of c.command.split('\n').slice(0, 6)) w(`    ${truncate(line, 74)}`);
+      const extra = c.command.split('\n').length - 6;
+      if (extra > 0) w(`    … ${extra} more lines`);
     }
   }
 
+  // Labels state what was counted. Calling high fan-in "highest risk" asserts a
+  // consequence nothing here measures — see the reach-not-severity gap.
   const labels: Record<Quadrant, string> = {
-    'hot-core': 'HOT CORE — changes often, many files depend on it. Highest blast radius.',
-    bedrock: 'BEDROCK — rarely changes, many files depend on it. Read before touching.',
-    'active-edge': 'ACTIVE EDGE — changes often, little depends on it. Current feature work.',
+    'hot-core': 'WIDELY IMPORTED AND STILL CHANGING — a change reaches many files at once.',
+    bedrock: 'WIDELY IMPORTED, RARELY CHANGED — settled shared code.',
+    'active-edge': 'WHERE WORK IS HAPPENING — changes often, little imports it.',
     periphery: 'PERIPHERY — quiet and self-contained.',
   };
 
@@ -360,7 +442,9 @@ function iso(d: Date): string {
 }
 
 process.on('unhandledRejection', (err) => {
-  if (err instanceof NotAGitRepoError) {
+  // A damaged managed block is a refusal, not a crash: the user's own notes
+  // are in that file and the right response is to stop and explain.
+  if (err instanceof NotAGitRepoError || err instanceof MalformedBlockError) {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);
   }

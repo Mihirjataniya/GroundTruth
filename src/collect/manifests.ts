@@ -65,26 +65,36 @@ export function parsePackageManifest(
   const name = str(json.name);
 
   const entryPoints: EntryPointFact[] = [];
-  const addEntry = (field: string, spec: unknown) => {
+  /**
+   * `alwaysPath` distinguishes fields that can only ever name a file from
+   * `exports` conditions, which may instead redirect to another package.
+   *
+   * `main`, `module`, `types` and `bin` are always paths, and npm does not
+   * require the `./` prefix — `"main": "dist/index.js"` is both legal and
+   * common. Demanding the prefix everywhere silently dropped those entries,
+   * so a package's entry point vanished without even being recorded as a gap.
+   */
+  const addEntry = (field: string, spec: unknown, alwaysPath: boolean) => {
     const value = str(spec);
-    if (value === null || !looksLikePath(value)) return;
+    if (value === null) return;
+    if (!alwaysPath && !looksLikePath(value)) return;
     const resolved = resolveFrom(dir, value);
     entryPoints.push({ field, path: resolved, tracked: isTracked(resolved) });
   };
 
-  for (const field of SIMPLE_ENTRY_FIELDS) addEntry(field, json[field]);
+  for (const field of SIMPLE_ENTRY_FIELDS) addEntry(field, json[field], true);
 
   // `bin` is either a single path (named after the package) or a map of
   // command name to path.
   if (typeof json.bin === 'string') {
-    addEntry(`bin.${name ?? (path.posix.basename(dir) || 'default')}`, json.bin);
+    addEntry(`bin.${name ?? (path.posix.basename(dir) || 'default')}`, json.bin, true);
   } else if (isRecord(json.bin)) {
-    for (const [cmd, spec] of Object.entries(json.bin)) addEntry(`bin.${cmd}`, spec);
+    for (const [cmd, spec] of Object.entries(json.bin)) addEntry(`bin.${cmd}`, spec, true);
   }
 
   // `exports` nests arbitrarily deep: subpaths, then condition names, and
   // either level may hold a bare string.
-  walkExports(json.exports, 'exports', addEntry);
+  walkExports(json.exports, 'exports', (field, spec) => addEntry(field, spec, false));
 
   const manifest: PackageManifestFact = {
     path: manifestPath.replace(/\\/g, '/'),

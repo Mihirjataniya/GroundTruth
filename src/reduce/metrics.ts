@@ -42,21 +42,48 @@ export function rankAmongNonZero(nonZeroSortedAscending: number[], value: number
 }
 
 /**
+ * The value sitting at a given quantile of a sorted population.
+ *
+ * Nearest-rank, so the result is always a value that actually occurs rather
+ * than an interpolation between two of them.
+ */
+export function quantileValue(sortedAscending: number[], q: number): number {
+  if (sortedAscending.length === 0) return 0;
+  const index = Math.min(sortedAscending.length - 1, Math.max(0, Math.ceil(q * sortedAscending.length) - 1));
+  return sortedAscending[index]!;
+}
+
+/**
+ * A file must clear this before any distribution can call it "high".
+ *
+ * One importer is not "much of the codebase depends on this", and one commit
+ * is not "changes often", however the rest of the repository is shaped.
+ */
+export const MIN_HIGH_SIGNAL = 2;
+
+/**
  * Whether a file scores high on one axis.
  *
- * Two ways to qualify, because a percentile alone answers the wrong question
- * on small populations. Where only a handful of files have any dependents at
- * all, "top quartile" collapses to "be the single maximum", and a file
- * imported by five of nine others gets reported as one nothing depends on —
- * plainly false to anyone who knows the repository.
+ * Compares *values*, not rank positions. Rank breaks down on the distributions
+ * real repositories actually have: in a component library where most imported
+ * files are imported exactly once, files with a single importer occupy the top
+ * quartile by rank, and every one of them gets reported as load-bearing
+ * foundation. Comparing against the value at the quantile avoids that, because
+ * that value is itself 1 and the absolute floor then rejects it.
  *
- * So a file is high if it stands out among its peers, *or* if it is within
- * half of the largest value in the repository. The second clause can only ever
- * admit files numerically close to the top, so it cannot pull in noise.
+ * The second clause admits anything within half of the largest value in the
+ * repository, which matters on small codebases where too few files have any
+ * dependents for a quantile to mean much. It can only ever admit files
+ * numerically close to the top.
  */
-export function isHighSignal(value: number, pct: number, max: number, threshold: number): boolean {
-  if (value <= 0) return false;
-  return pct >= threshold || value >= max * 0.5;
+export function isHighSignal(
+  value: number,
+  nonZeroSortedAscending: number[],
+  threshold: number,
+): boolean {
+  if (value < MIN_HIGH_SIGNAL) return false;
+  const max = nonZeroSortedAscending[nonZeroSortedAscending.length - 1] ?? 0;
+  return value >= quantileValue(nonZeroSortedAscending, threshold) || value >= max * 0.5;
 }
 
 /**
@@ -163,8 +190,6 @@ export function computeFileMetrics(
   if (!churnHasSpread) degenerateAxes.push('churn');
   if (!fanInHasSpread) degenerateAxes.push('fan-in');
   const crossingPossible = churnHasSpread && fanInHasSpread;
-  const maxChurn = churnValues.length ? churnValues[churnValues.length - 1]! : 0;
-  const maxFanIn = fanInValues.length ? fanInValues[fanInValues.length - 1]! : 0;
 
   const metrics: FileMetrics[] = collected.files.map((file) => {
     const a = acc.get(file.path);
@@ -193,8 +218,8 @@ export function computeFileMetrics(
         fanInPct === null || !crossingPossible
           ? null
           : quadrantOf(
-              isHighSignal(commits, churnPct, maxChurn, highPercentile),
-              isHighSignal(fanInCount ?? 0, fanInPct, maxFanIn, highPercentile),
+              isHighSignal(commits, churnValues, highPercentile),
+              isHighSignal(fanInCount ?? 0, fanInValues, highPercentile),
             ),
     };
   });
@@ -244,18 +269,51 @@ export function selectTopFiles(metrics: FileMetrics[], limit: number): FileMetri
 }
 
 /**
- * Order within a quadrant. Both axes contribute equally; ties break on raw
- * fan-in, then path, so output is byte-identical across runs.
+ * Order files, most significant first.
+ *
+ * Within a quadrant the ordering is by whichever axis defines that quadrant.
+ * Bedrock is defined by what depends on a file, and its churn is low by
+ * definition, so letting churn contribute would push the most depended-upon
+ * file down the list — on one real repository the file with eight importers
+ * sat below one with four purely because it had been edited once less. The
+ * first entry under "read this first" should be the file most things rely on.
+ *
+ * Across quadrants both axes count equally. Ties break on path so output is
+ * byte-identical across runs.
  */
 function compareSignificance(a: FileMetrics, b: FileMetrics): number {
-  const scoreA = a.churnPct + (a.fanInPct ?? 0);
-  const scoreB = b.churnPct + (b.fanInPct ?? 0);
-  if (scoreB !== scoreA) return scoreB - scoreA;
-  const fanA = a.fanIn ?? 0;
-  const fanB = b.fanIn ?? 0;
-  if (fanB !== fanA) return fanB - fanA;
+  // Quadrant first. Applying a different rule to same-quadrant pairs than to
+  // cross-quadrant ones makes the comparator intransitive, and sort then gives
+  // an order that depends on which pairs it happened to compare — the within-
+  // quadrant rule below simply never took effect until this was grouped.
+  const byQuadrant = QUADRANT_ORDER.indexOf(a.quadrant) - QUADRANT_ORDER.indexOf(b.quadrant);
+  if (byQuadrant !== 0) return byQuadrant;
+
+  const [primary, secondary] =
+    a.quadrant === 'bedrock'
+      ? [fanInOf, commitsOf]
+      : a.quadrant === 'active-edge'
+        ? [commitsOf, fanInOf]
+        : [combinedOf, fanInOf];
+
+  const byPrimary = primary(b) - primary(a);
+  if (byPrimary !== 0) return byPrimary;
+  const bySecondary = secondary(b) - secondary(a);
+  if (bySecondary !== 0) return bySecondary;
   return a.path.localeCompare(b.path);
 }
+
+const QUADRANT_ORDER: Array<Quadrant | null> = [
+  'hot-core',
+  'bedrock',
+  'active-edge',
+  'periphery',
+  null,
+];
+
+const fanInOf = (m: FileMetrics) => m.fanIn ?? 0;
+const commitsOf = (m: FileMetrics) => m.commits;
+const combinedOf = (m: FileMetrics) => m.churnPct + (m.fanInPct ?? 0);
 
 function isoDate(unixSeconds: number): string {
   return new Date(unixSeconds * 1000).toISOString().slice(0, 10);

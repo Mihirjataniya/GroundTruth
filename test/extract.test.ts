@@ -76,6 +76,23 @@ describe('tsJsPack.extractSpecifiers', () => {
     expect(extract(src)).toEqual([]);
   });
 
+  it('never lets a specifier run past the end of its line', () => {
+    // Regression from a real project: a data file held a code sample in a
+    // template literal. The specifier ran past its closing quote and captured
+    // a newline plus a block of JSX as if it were a module name.
+    const src = [
+      'export const demo = `',
+      "import { Counter } from '@/components/Counter",
+      '',
+      'export function CounterDemo() {',
+      '  return <Counter value={123} />;',
+      '}`;',
+    ].join('\n');
+    for (const spec of extract(src)) {
+      expect(spec).not.toContain('\n');
+    }
+  });
+
   it('ignores an import mentioned mid-line inside prose', () => {
     expect(extract(`const msg = "use import 'x' at the top";`)).toEqual([]);
   });

@@ -71,6 +71,20 @@ describe('resolveSpecifier — relative', () => {
     });
   });
 
+  it('resolves through a bundler query suffix', () => {
+    // Vite's `?raw` asks for the file as a string. The file is still the file,
+    // and leaving the suffix on made seven real imports in one project look
+    // like they pointed at nothing.
+    expect(resolveSpecifier('src/index.ts', './git.ts?raw', ctx())).toEqual({
+      kind: 'internal',
+      path: 'src/git.ts',
+    });
+    expect(resolveSpecifier('src/index.ts', './collect?url', ctx())).toEqual({
+      kind: 'internal',
+      path: 'src/collect/index.ts',
+    });
+  });
+
   it('reports a missing target rather than inventing an edge', () => {
     expect(resolveSpecifier('src/index.ts', './nope.js', ctx())).toEqual({
       kind: 'unresolved',
