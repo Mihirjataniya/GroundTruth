@@ -200,6 +200,15 @@ export interface CollectResult {
   repo: RepoMeta;
   /** Tracked files at HEAD, from `git ls-files`. Respects .gitignore for free. */
   files: FileFact[];
+  /**
+   * Documentation present on disk but not tracked by git.
+   *
+   * The one deliberate exception to tracked-files-only: teams routinely
+   * gitignore their operations manual, and it is usually the single most
+   * useful document in the repository. Kept separate from `files` because
+   * these have no history, so no churn or age can be derived from them.
+   */
+  untrackedDocs: FileFact[];
   /** Manifests, entry points and CI config — how the project is run, tested and built. */
   tooling: ToolingFacts;
   /** Resolved import graph. Fan-in is derived from this. */

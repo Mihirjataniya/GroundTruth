@@ -94,9 +94,19 @@ export interface PackageSummary {
 export interface DocFact {
   path: string;
   bytes: number | null;
+  /**
+   * Whether git knows about it. Untracked documentation is common and often
+   * the most useful thing present — one repository's entire operations manual
+   * was a gitignored file.
+   */
+  tracked: boolean;
   lastChangedAt: string | null;
-  /** Commits that touched anything since this document was last edited. */
-  commitsSince: number;
+  /**
+   * Commits that touched anything since this document was last edited.
+   * null for untracked files, which have no history — reporting zero would
+   * claim they are current, which nothing supports.
+   */
+  commitsSince: number | null;
   /** Sits at the repository root or a package root, rather than buried. */
   topLevel: boolean;
   /** Matches a conventional documentation name (README, ARCHITECTURE, DEPLOYMENT, …). */

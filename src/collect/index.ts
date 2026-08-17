@@ -4,6 +4,7 @@ import { collectFiles } from './files.js';
 import { collectHistory } from './history.js';
 import { collectImports } from './imports.js';
 import { collectPackages } from './manifests.js';
+import { collectUntrackedDocs } from './untracked.js';
 import { collectRepoMeta } from './repo.js';
 
 export { collectWorkflows, parseWorkflow } from './ci.js';
@@ -17,6 +18,7 @@ export {
   DEFAULT_MAX_FILE_CHANGES,
 } from './history.js';
 export { collectPackages, parsePackageManifest } from './manifests.js';
+export { collectUntrackedDocs } from './untracked.js';
 export { collectRepoMeta } from './repo.js';
 
 /**
@@ -30,9 +32,10 @@ export async function collect(dir: string, opts: CollectOptions = {}): Promise<C
   const { meta, gaps: repoGaps } = await collectRepoMeta(dir, opts.ignoreDirtyPaths ?? []);
 
   // History does not depend on the file list, so it runs alongside it.
-  const [{ files, gaps: fileGaps }, history] = await Promise.all([
+  const [{ files, gaps: fileGaps }, history, untracked] = await Promise.all([
     collectFiles(meta.root),
     collectHistory(meta.root, opts),
+    collectUntrackedDocs(meta.root),
   ]);
 
   // Manifests and CI are found by filtering the tracked file list rather than
@@ -53,6 +56,7 @@ export async function collect(dir: string, opts: CollectOptions = {}): Promise<C
     collectedAt: new Date().toISOString(),
     repo: meta,
     files,
+    untrackedDocs: untracked.docs,
     tooling: {
       packages: packages.packages,
       workflows: workflows.workflows,
@@ -68,6 +72,7 @@ export async function collect(dir: string, opts: CollectOptions = {}): Promise<C
       ...packages.gaps,
       ...workflows.gaps,
       ...imports.gaps,
+      ...untracked.gaps,
     ],
   };
 }

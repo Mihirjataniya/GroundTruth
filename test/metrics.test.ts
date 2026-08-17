@@ -121,6 +121,7 @@ function collected(over: Partial<CollectResult> = {}): CollectResult {
       { path: 'src/quiet.ts', ext: '.ts', bytes: 100 },
       { path: 'README.md', ext: '.md', bytes: 100 },
     ],
+    untrackedDocs: [],
     tooling: { packages: [], workflows: [], unparsed: [] },
     imports: {
       packs: ['ts-js'],

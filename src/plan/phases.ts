@@ -23,6 +23,9 @@ export function docsPhase(r: ReducedRepo): PlanPhase | null {
 
   const evidence = r.docs.map((d) => {
     const size = d.bytes === null ? 'size unknown' : `${(d.bytes / 1024).toFixed(1)} KB`;
+    if (!d.tracked) {
+      return `\`${d.path}\` — ${size}, **not tracked by git**, so it has no history and no drift can be measured`;
+    }
     const drift =
       d.commitsSince === 0
         ? 'current with the latest commit'

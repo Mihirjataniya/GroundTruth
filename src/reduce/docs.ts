@@ -45,6 +45,22 @@ const CONVENTIONAL = [
 const NOISE_SEGMENTS = ['node_modules', 'vendor', 'fixtures', '__snapshots__', 'templates'];
 const NOISE_PATTERN = /(^|\/)(\.|__|temp|tmp|draft|scratch|archive|old)/i;
 
+/**
+ * This tool's own output.
+ *
+ * Excluded because reading them is circular: an agent handed last run's
+ * conclusions as if they were independent documentation would take its own
+ * output as corroboration, and an error written once would harden every time
+ * the investigation ran again. The standing brief already reaches the agent
+ * through the managed block — it does not need to arrive twice, dressed as a
+ * source.
+ */
+const OWN_OUTPUT = new Set(['ORIENTATION.md', 'CLAUDE.md', 'AGENTS.md']);
+
+function isOwnOutput(filePath: string): boolean {
+  return OWN_OUTPUT.has(filePath) || filePath.startsWith('.groundtruth/');
+}
+
 const MAX_DOCS = 20;
 
 /**
@@ -68,19 +84,29 @@ export function summariseDocs(collected: CollectResult, metrics: FileMetrics[]):
   );
 
   const docs: DocFact[] = [];
-  for (const file of collected.files) {
-    if (!isDoc(file.path, file.ext)) continue;
-    if (isNoise(file.path)) continue;
+  // Untracked documents come first in the scan because they are frequently the
+  // operations manual a team deliberately kept out of git.
+  const candidates = [
+    ...collected.untrackedDocs.map((f) => ({ file: f, tracked: false })),
+    ...collected.files.map((f) => ({ file: f, tracked: true })),
+  ];
 
-    const metric = byPath.get(file.path);
+  for (const { file, tracked } of candidates) {
+    if (!isDoc(file.path, file.ext)) continue;
+    if (isNoise(file.path) || isOwnOutput(file.path)) continue;
+
+    const metric = tracked ? byPath.get(file.path) : undefined;
     const lastChangedAt = metric?.lastChangedAt ?? null;
     const dir = path.posix.dirname(file.path);
 
     docs.push({
       path: file.path,
       bytes: file.bytes,
+      tracked,
       lastChangedAt,
-      commitsSince: commitsAfter(commitTimes, lastChangedAt),
+      // An untracked file has no history, so no drift can be computed. Zero
+      // would read as "current", which is a claim nothing supports.
+      commitsSince: tracked ? commitsAfter(commitTimes, lastChangedAt) : null,
       topLevel: dir === '.' || packageDirs.has(dir),
       conventional: isConventional(file.path),
     });

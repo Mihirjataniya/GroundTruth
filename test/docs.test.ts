@@ -9,6 +9,7 @@ function collected(paths: string[], commitTimes: number[] = []): CollectResult {
     collectedAt: '2026-08-16T00:00:00Z',
     repo: { root: '/r', head: 'abc', branch: 'main', shallow: false, dirty: false, headDate: null },
     files: paths.map((p) => ({ path: p, ext: p.includes('.') ? `.${p.split('.').pop()}` : '', bytes: 1000 })),
+    untrackedDocs: [],
     tooling: { packages: [], workflows: [], unparsed: [] },
     imports: {
       packs: [],
@@ -80,6 +81,31 @@ describe('summariseDocs', () => {
       [],
     );
     expect(docs.map((d) => d.path)).toEqual(['README.md']);
+  });
+
+  it('excludes its own output', () => {
+    // Circular otherwise: an agent handed last run's conclusions as if they
+    // were independent documentation takes its own output as corroboration,
+    // and an error written once hardens on every subsequent run.
+    const docs = summariseDocs(
+      collected(['README.md', 'ORIENTATION.md', 'CLAUDE.md', 'AGENTS.md']),
+      [],
+    );
+    expect(docs.map((d) => d.path)).toEqual(['README.md']);
+  });
+
+  it('finds documentation git cannot see', () => {
+    // One repository's entire operations manual was a gitignored DEPLOYMENT.md.
+    // Tracked-files-only is right for source and exactly wrong for docs.
+    const base = collected(['README.md']);
+    const docs = summariseDocs(
+      { ...base, untrackedDocs: [{ path: 'DEPLOYMENT.md', ext: '.md', bytes: 14000 }] },
+      [],
+    );
+    const deployment = docs.find((d) => d.path === 'DEPLOYMENT.md')!;
+    expect(deployment.tracked).toBe(false);
+    // No history means no drift can be computed; zero would claim it is current.
+    expect(deployment.commitsSince).toBeNull();
   });
 
   it('ranks top-level conventional documents first', () => {
