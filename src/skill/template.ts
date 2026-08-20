@@ -8,14 +8,27 @@
  *
  * `command` is baked in at install time so the skill works both from a local
  * checkout and from a published package.
+ *
+ * The body is identical for every agent. Only the frontmatter differs: Claude
+ * skills are selected by their description, while Codex prompts and Cursor
+ * commands are invoked by filename and treat a YAML block as content to read
+ * aloud. One prompt, two envelopes — not two prompts.
  */
-export function renderSkill(command: string): string {
-  return `---
-name: groundtruth
-description: Understand an unfamiliar repository in one pass. Derives facts from git history, imports and manifests, then works through a generated investigation plan and writes ORIENTATION.md. Use when landing in a codebase you do not know, or when asked to onboard, orient, or explain what a project is and how to run it.
----
+export interface RenderSkillOptions {
+  /** Emit the YAML frontmatter Claude uses to decide when a skill applies. */
+  frontmatter?: boolean;
+}
 
-# groundtruth
+export const SKILL_DESCRIPTION =
+  'Understand an unfamiliar repository in one pass. Derives facts from git history, imports and manifests, then works through a generated investigation plan and writes ORIENTATION.md. Use when landing in a codebase you do not know, or when asked to onboard, orient, or explain what a project is and how to run it.';
+
+export function renderSkill(command: string, opts: RenderSkillOptions = {}): string {
+  const frontmatter =
+    opts.frontmatter === false
+      ? ''
+      : `---\nname: groundtruth\ndescription: ${SKILL_DESCRIPTION}\n---\n\n`;
+
+  return `${frontmatter}# groundtruth
 
 Turns an unfamiliar repository into one document you can act on, without the
 user having to think of the right questions first.
@@ -76,7 +89,9 @@ not.
 ## Other commands
 
 - \`${command} plan\` — regenerate the investigation plan only
-- \`${command} sync\` — write the fact summary into \`CLAUDE.md\` / \`AGENTS.md\`
+- \`${command} sync\` — write the fact summary into the project's agent files
+  (\`CLAUDE.md\` and \`AGENTS.md\` by default; \`--preset cursor|copilot|windsurf\`
+  or a \`targets\` list in \`.groundtruth.json\` points it elsewhere)
 - \`${command} check\` — exit non-zero when the generated files no longer match HEAD
 
 ## Costs and limits

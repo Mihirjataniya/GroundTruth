@@ -4,25 +4,34 @@ import type { ReducedRepo } from '../reduce/types.js';
 import { applyBlock, readBlockSha, renderBlock, type BlockOutcome } from './block.js';
 import { BRIEF_FILE } from '../plan/types.js';
 import { renderAgentBlock, renderOrientation, type BriefContext } from './markdown.js';
+import { resolveTargets, type TargetSpec } from './targets.js';
 
 export * from './block.js';
+export * from './targets.js';
 export { renderAgentBlock, renderOrientation } from './markdown.js';
 export type { BriefContext } from './markdown.js';
 
-export const DEFAULT_TARGETS = ['CLAUDE.md', 'AGENTS.md'];
 export const DATA_FILE = '.groundtruth/repo.json';
 export const ORIENTATION_FILE = 'ORIENTATION.md';
 export { BRIEF_FILE } from '../plan/types.js';
 export const PLAN_FILE = '.groundtruth/plan.md';
-const CONFIG_FILE = '.groundtruth.json';
+
+/**
+ * Everything groundtruth writes lives here or is a named target, so this one
+ * prefix covers the data file, the plan, the brief and the findings at once.
+ */
+export const OUTPUT_DIR = '.groundtruth';
 
 export interface WriteOptions {
   /**
    * Files to receive the managed block. Any markdown file works — the block is
    * an HTML comment, so no per-tool handling is needed and adding Cursor or
    * Copilot is a configuration line rather than code.
+   *
+   * Plain strings are accepted for the common case; a `TargetSpec` additionally
+   * carries the frontmatter to use if the file has to be created.
    */
-  targets?: string[];
+  targets?: Array<string | TargetSpec>;
   /** Report what would change without touching anything. */
   dryRun?: boolean;
   /** Skip ORIENTATION.md, e.g. when only agent files are wanted. */
@@ -40,21 +49,6 @@ export interface SyncResult {
   dryRun: boolean;
 }
 
-/** Read `.groundtruth.json` if present, so targets survive between runs. */
-export function readConfig(root: string): { targets?: string[] } {
-  const configPath = path.join(root, CONFIG_FILE);
-  if (!existsSync(configPath)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
-    const targets = Array.isArray(parsed.targets)
-      ? parsed.targets.filter((t): t is string => typeof t === 'string')
-      : undefined;
-    return targets?.length ? { targets } : {};
-  } catch {
-    return {};
-  }
-}
-
 /**
  * Stage 4: put the facts on disk.
  *
@@ -63,7 +57,7 @@ export function readConfig(root: string): { targets?: string[] } {
  * project's agents already load automatically.
  */
 export function sync(root: string, reduced: ReducedRepo, opts: WriteOptions = {}): SyncResult {
-  const targets = opts.targets ?? readConfig(root).targets ?? DEFAULT_TARGETS;
+  const targets = normaliseTargets(opts.targets) ?? resolveTargets({ root });
   const dryRun = opts.dryRun ?? false;
   const written: WrittenFile[] = [];
 
@@ -81,22 +75,28 @@ export function sync(root: string, reduced: ReducedRepo, opts: WriteOptions = {}
   );
 
   for (const target of targets) {
-    const full = path.join(root, target);
+    const full = path.join(root, target.path);
     const existing = existsSync(full) ? readFileSync(full, 'utf8') : null;
-    const result = applyBlock(existing, block, target);
+    const result = applyBlock(existing, block, target.path, target.header);
 
     if (!dryRun && result.outcome !== 'unchanged') {
       mkdirSync(path.dirname(full), { recursive: true });
       writeFileSync(full, result.content, 'utf8');
     }
     written.push({
-      path: target,
+      path: target.path,
       outcome: result.outcome,
       bytes: Buffer.byteLength(result.content),
     });
   }
 
   return { written, dryRun };
+}
+
+/** Accept either shape from callers; undefined means "nothing was asked for". */
+function normaliseTargets(targets: WriteOptions['targets']): TargetSpec[] | undefined {
+  if (targets === undefined) return undefined;
+  return targets.map((t) => (typeof t === 'string' ? { path: t } : t));
 }
 
 export type StaleReason = 'missing' | 'stale' | 'dirty' | 'current';
@@ -123,7 +123,11 @@ export async function check(
   currentSha: string,
   dirty: boolean,
   diffNames: (from: string, to: string) => Promise<string[] | null>,
-  targets: string[] = DEFAULT_TARGETS,
+  // Defaults to the configured targets rather than the built-in ones. A project
+  // pointed at Cursor or Copilot writes its block to a file this function has
+  // never heard of, and every such file would then be counted as source drift —
+  // leaving `check` permanently stale from the moment the block was committed.
+  targets: Array<string | TargetSpec> = resolveTargets({ root }),
 ): Promise<CheckResult> {
   const dataPath = path.join(root, DATA_FILE);
   if (!existsSync(dataPath)) {
@@ -160,7 +164,7 @@ export async function check(
     }
 
     const owned = ownedPaths(targets);
-    const sourceChanges = changed.filter((p) => !owned.has(p) && !p.startsWith('.groundtruth/'));
+    const sourceChanges = changed.filter((p) => !owned.has(p) && !p.startsWith(`${OUTPUT_DIR}/`));
 
     if (sourceChanges.length > 0) {
       return {
@@ -240,8 +244,12 @@ export function stampBrief(root: string, sha: string): boolean {
 }
 
 /** Files groundtruth writes itself, which therefore never count as source drift. */
-function ownedPaths(targets: string[]): Set<string> {
-  return new Set([DATA_FILE, ORIENTATION_FILE, ...targets]);
+function ownedPaths(targets: Array<string | TargetSpec>): Set<string> {
+  return new Set([
+    DATA_FILE,
+    ORIENTATION_FILE,
+    ...targets.map((t) => (typeof t === 'string' ? t : t.path)),
+  ]);
 }
 
 function writeWhole(root: string, relative: string, content: string, dryRun: boolean): WrittenFile {

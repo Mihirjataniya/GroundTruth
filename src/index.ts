@@ -38,16 +38,54 @@ export {
   check,
   applyBlock,
   readBlockSha,
+  readBrief,
   renderBlock,
   renderAgentBlock,
   renderOrientation,
   readConfig,
+  resolveTargets,
+  expandPresets,
+  stampBrief,
+  targetPaths,
   MalformedBlockError,
+  UnknownPresetError,
+  BRIEF_FILE,
+  CONFIG_FILE,
   DATA_FILE,
   DEFAULT_TARGETS,
   ORIENTATION_FILE,
+  OUTPUT_DIR,
+  PLAN_FILE,
+  PRESETS,
+  PRESET_NAMES,
 } from './write/index.js';
-export type { WriteOptions, SyncResult, WrittenFile, CheckResult } from './write/index.js';
+export type {
+  WriteOptions,
+  SyncResult,
+  WrittenFile,
+  CheckResult,
+  BriefContext,
+  ConfigFile,
+  ResolveTargetsOptions,
+  TargetSpec,
+} from './write/index.js';
+export {
+  agentFile,
+  installAgent,
+  installAgents,
+  installSkill,
+  parseAgents,
+  portableInstruction,
+  renderSkill,
+  skillDirectory,
+  AGENTS,
+  AGENT_IDS,
+  SKILL_NAME,
+  UnknownAgentError,
+} from './skill/index.js';
+export type { AgentId, AgentSpec, InstallResult } from './skill/index.js';
+export { buildPlan, renderPlan, FINDINGS_DIR, PLAN_SCHEMA_VERSION } from './plan/index.js';
+export type { InvestigationPlan, PlanPhase } from './plan/index.js';
 export { git, gitOrNull, repoRoot, NotAGitRepoError } from './git.js';
 export { packForExtension, packs, tsJsPack } from './lang/tsjs.js';
 export { blankComments } from './lang/strip.js';

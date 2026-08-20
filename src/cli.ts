@@ -3,24 +3,60 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { cac } from 'cac';
 import { collect, collectRepoMeta } from './collect/index.js';
-import { gitOrNull, NotAGitRepoError } from './git.js';
+import { gitOrNull, repoRoot, NotAGitRepoError } from './git.js';
 import { fileURLToPath } from 'node:url';
 import { buildPlan, renderPlan, FINDINGS_DIR } from './plan/index.js';
-import { installSkill, portableInstruction } from './skill/index.js';
+import {
+  AGENT_IDS,
+  installAgents,
+  parseAgents,
+  portableInstruction,
+  UnknownAgentError,
+} from './skill/index.js';
 import { reduce, type Quadrant, type ReducedRepo } from './reduce/index.js';
 import type { CollectResult } from './types.js';
 import {
   check,
   sync,
   readBrief,
+  resolveTargets,
   stampBrief,
+  targetPaths,
   MalformedBlockError,
+  UnknownPresetError,
   BRIEF_FILE,
   DATA_FILE,
-  DEFAULT_TARGETS,
   ORIENTATION_FILE,
+  OUTPUT_DIR,
   PLAN_FILE,
+  PRESET_NAMES,
+  type TargetSpec,
 } from './write/index.js';
+
+/**
+ * Work out which files this invocation writes to, before anything is read.
+ *
+ * The repository root has to be resolved first, because the answer can come
+ * from `.groundtruth.json` inside it — and the answer feeds back into the
+ * collection that follows, since a file groundtruth writes must never register
+ * as repository drift.
+ */
+async function targetsFor(
+  dir: string,
+  options: Record<string, unknown>,
+): Promise<{ root: string; targets: TargetSpec[]; ignoreDirtyPaths: string[] }> {
+  const root = await repoRoot(dir);
+  const targets = resolveTargets({
+    root,
+    explicit: options.targets as string | undefined,
+    preset: options.preset as string | undefined,
+  });
+  return {
+    root,
+    targets,
+    ignoreDirtyPaths: [OUTPUT_DIR, ORIENTATION_FILE, ...targetPaths(targets)],
+  };
+}
 
 /** Write a repo-relative file, creating its directory. */
 function writeInto(root: string, relative: string, content: string): void {
@@ -101,9 +137,8 @@ cli
 
 cli
   .command('sync [dir]', 'Write the facts into the repository (stage 4)')
-  .option('--targets <list>', 'Comma-separated files to receive the generated block', {
-    default: DEFAULT_TARGETS.join(','),
-  })
+  .option('--targets <list>', 'Comma-separated files to receive the generated block')
+  .option('--preset <list>', `Agent presets instead of explicit targets (${PRESET_NAMES.join(', ')})`)
   .option('--dry-run', 'Show what would change without writing anything')
   .option('--no-orientation', `Skip ${ORIENTATION_FILE}`)
   .option('--top <n>', 'How many files to carry into the document', { default: 200 })
@@ -111,17 +146,17 @@ cli
   .option('--since <date>', 'Only walk commits since this date')
   .action(async (dir: string | undefined, options: Record<string, unknown>) => {
     const target = path.resolve(dir ?? process.cwd());
-    const targets = String(options.targets)
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean);
+    // No default on --targets: a flag that always carries a value would mean
+    // `.groundtruth.json` could never be consulted, which is how the documented
+    // way to point groundtruth at Cursor or Copilot came to do nothing at all.
+    const { targets, ignoreDirtyPaths } = await targetsFor(target, options);
 
     const collected = await collect(target, {
       maxCommits: Number(options.maxCommits),
       since: options.since as string | undefined,
       // Its own output must not register as repository drift, or the generated
       // files would differ on every run and never settle.
-      ignoreDirtyPaths: [DATA_FILE, ORIENTATION_FILE, ...targets],
+      ignoreDirtyPaths,
     });
     const reduced = reduce(collected, version(), { topFiles: Number(options.top) });
 
@@ -163,14 +198,17 @@ cli
 
 cli
   .command('onboard [dir]', 'Gather facts and generate the investigation for an agent to run')
+  .option('--targets <list>', 'Comma-separated files that receive the generated block')
+  .option('--preset <list>', `Agent presets instead of explicit targets (${PRESET_NAMES.join(', ')})`)
   .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
   .option('--since <date>', 'Only walk commits since this date')
   .action(async (dir: string | undefined, options: Record<string, unknown>) => {
     const target = path.resolve(dir ?? process.cwd());
+    const { ignoreDirtyPaths } = await targetsFor(target, options);
     const collected = await collect(target, {
       maxCommits: Number(options.maxCommits),
       since: options.since as string | undefined,
-      ignoreDirtyPaths: [DATA_FILE, ORIENTATION_FILE, PLAN_FILE, ...DEFAULT_TARGETS],
+      ignoreDirtyPaths,
     });
     const reduced = reduce(collected, version());
     const root = collected.repo.root;
@@ -192,39 +230,49 @@ cli
     w('');
     w(`  ${portableInstruction(PLAN_FILE)}`);
     w('');
-    w('In Claude Code, `/groundtruth onboard` does this automatically.');
+    w('In Claude Code, Codex or Cursor, `/groundtruth` does this automatically —');
+    w('run `groundtruth install` once to set that up.');
     w('');
   });
 
 cli
   .command('install', 'Install the agent skill so a trigger works in any repository')
   .option('--command <cmd>', 'Command the skill should invoke', { default: 'npx groundtruth' })
+  .option('--agents <list>', `Which agents to install for (${AGENT_IDS.join(', ')})`)
   .option('--local', 'Point the skill at this checkout instead of the published package')
   .action((options: Record<string, unknown>) => {
     const command = options.local
       ? `node ${path.resolve(fileURLToPath(new URL('.', import.meta.url)), 'cli.js').replace(/\\/g, '/')}`
       : String(options.command);
-    const result = installSkill(command);
+    const agents = parseAgents(options.agents as string | undefined);
+    const results = installAgents(command, agents);
 
     const w = (s: string) => process.stdout.write(s + '\n');
     w('');
-    w(`${result.outcome.padEnd(10)} ${result.path}`);
-    w(`invokes    ${result.command}`);
+    for (const result of results) {
+      w(`${result.outcome.padEnd(10)} ${result.path}`);
+      w(`           ${result.label} — trigger with \`${result.trigger}\``);
+    }
     w('');
-    w('Trigger it from any repository with `/groundtruth onboard`.');
+    w(`invokes    ${command}`);
+    w('');
+    w('For any other agent, run `groundtruth onboard` and hand it the line printed there.');
     w('');
   });
 
 cli
   .command('plan [dir]', 'Write the investigation plan for an agent to carry out')
-  .option('--out <file>', 'Where to write the plan', { default: '.groundtruth/plan.md' })
+  .option('--out <file>', 'Where to write the plan', { default: PLAN_FILE })
   .option('--stdout', 'Print the plan instead of writing it')
+  .option('--targets <list>', 'Comma-separated files that receive the generated block')
+  .option('--preset <list>', `Agent presets instead of explicit targets (${PRESET_NAMES.join(', ')})`)
   .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
   .action(async (dir: string | undefined, options: Record<string, unknown>) => {
     const target = path.resolve(dir ?? process.cwd());
+    const { ignoreDirtyPaths } = await targetsFor(target, options);
     const collected = await collect(target, {
       maxCommits: Number(options.maxCommits),
-      ignoreDirtyPaths: [DATA_FILE, ORIENTATION_FILE, PLAN_FILE, ...DEFAULT_TARGETS],
+      ignoreDirtyPaths,
     });
     const reduced = reduce(collected, version());
     const markdown = renderPlan(buildPlan(reduced));
@@ -244,13 +292,25 @@ cli
 
 cli
   .command('check [dir]', 'Fail if the generated files no longer match HEAD')
-  .action(async (dir: string | undefined) => {
+  .option('--targets <list>', 'Comma-separated files that receive the generated block')
+  .option('--preset <list>', `Agent presets instead of explicit targets (${PRESET_NAMES.join(', ')})`)
+  .action(async (dir: string | undefined, options: Record<string, unknown>) => {
     const target = path.resolve(dir ?? process.cwd());
+    // The configured targets, not the built-in ones. Anything groundtruth wrote
+    // is its own output; counting it as source drift would report the map as
+    // stale from the moment it was committed.
+    const { targets } = await targetsFor(target, options);
     const { meta } = await collectRepoMeta(target);
-    const result = await check(meta.root, meta.head, meta.dirty, async (from, to) => {
-      const out = await gitOrNull(meta.root, ['diff', '--name-only', `${from}..${to}`]);
-      return out === null ? null : out.split('\n').filter(Boolean);
-    });
+    const result = await check(
+      meta.root,
+      meta.head,
+      meta.dirty,
+      async (from, to) => {
+        const out = await gitOrNull(meta.root, ['diff', '--name-only', `${from}..${to}`]);
+        return out === null ? null : out.split('\n').filter(Boolean);
+      },
+      targets,
+    );
 
     process.stdout.write(`${result.reason}: ${result.detail}\n`);
     // Only a genuine mismatch fails. A dirty tree means there is uncommitted
@@ -262,7 +322,17 @@ cli
 
 cli.help();
 cli.version(version());
-cli.parse();
+try {
+  cli.parse();
+} catch (err) {
+  // Argument validation throws before any promise exists, so the rejection
+  // handler below never sees it.
+  if (err instanceof UnknownAgentError || err instanceof UnknownPresetError) {
+    process.stderr.write(`${err.message}\n`);
+    process.exit(1);
+  }
+  throw err;
+}
 
 /**
  * Human-readable view of the reduced document.
@@ -554,8 +624,15 @@ function iso(d: Date): string {
 
 process.on('unhandledRejection', (err) => {
   // A damaged managed block is a refusal, not a crash: the user's own notes
-  // are in that file and the right response is to stop and explain.
-  if (err instanceof NotAGitRepoError || err instanceof MalformedBlockError) {
+  // are in that file and the right response is to stop and explain. A misspelt
+  // preset or agent is the same shape of problem — writing to the default
+  // instead would look like it worked and put the block somewhere unread.
+  if (
+    err instanceof NotAGitRepoError ||
+    err instanceof MalformedBlockError ||
+    err instanceof UnknownPresetError ||
+    err instanceof UnknownAgentError
+  ) {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);
   }

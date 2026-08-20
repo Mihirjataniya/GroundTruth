@@ -40,10 +40,21 @@ export function renderBlock(body: string, sha: string, generatedAt: string): str
  * one between the markers. A file with no markers is appended to, never
  * replaced, and a file whose markers are damaged is refused outright rather
  * than guessed at — losing someone's notes is not an acceptable failure mode.
+ *
+ * `header` applies only when the file is being created. Some agents decide
+ * whether to load a rules file by reading its frontmatter, so a file that
+ * contained nothing but a generated block would never be read at all. It is
+ * never added to a file that already exists, whose top belongs to its author.
  */
-export function applyBlock(existing: string | null, block: string, file: string): BlockResult {
+export function applyBlock(
+  existing: string | null,
+  block: string,
+  file: string,
+  header?: string,
+): BlockResult {
   if (existing === null) {
-    return { content: `${block}\n`, outcome: 'created' };
+    const prefix = header ? `${header.trimEnd()}\n\n` : '';
+    return { content: `${prefix}${block}\n`, outcome: 'created' };
   }
 
   const begin = existing.indexOf(BEGIN_PREFIX);

@@ -2,7 +2,17 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { installSkill, portableInstruction, renderSkill, skillDirectory } from '../src/skill/index.js';
+import {
+  agentFile,
+  installAgents,
+  installSkill,
+  parseAgents,
+  portableInstruction,
+  renderSkill,
+  skillDirectory,
+  AGENT_IDS,
+  UnknownAgentError,
+} from '../src/skill/index.js';
 
 const homes: string[] = [];
 function scratchHome(): string {
@@ -64,6 +74,61 @@ describe('renderSkill', () => {
 
   it('tells the agent to resume rather than restart', () => {
     expect(renderSkill('npx groundtruth')).toContain('skip that phase');
+  });
+});
+
+describe('installAgents', () => {
+  it('installs into each agent’s own command directory', () => {
+    const home = scratchHome();
+    const results = installAgents('npx groundtruth', ['claude', 'codex', 'cursor'], home);
+
+    expect(results.map((r) => path.relative(home, r.path).replace(/\\/g, '/'))).toEqual([
+      '.claude/skills/groundtruth/SKILL.md',
+      '.codex/prompts/groundtruth.md',
+      '.cursor/commands/groundtruth.md',
+    ]);
+    for (const result of results) {
+      expect(result.outcome).toBe('created');
+      expect(readFileSync(result.path, 'utf8')).toContain('npx groundtruth onboard');
+    }
+  });
+
+  it('installs for every known agent by default', () => {
+    const home = scratchHome();
+    expect(installAgents('npx groundtruth', undefined, home).map((r) => r.agent)).toEqual(AGENT_IDS);
+  });
+
+  it('emits frontmatter only where the agent reads it', () => {
+    // Claude selects a skill by its description. Codex and Cursor invoke by
+    // filename and would read a stray YAML block as content.
+    const home = scratchHome();
+    installAgents('npx groundtruth', ['claude', 'codex'], home);
+
+    expect(readFileSync(agentFile('claude', home), 'utf8').startsWith('---\nname: groundtruth')).toBe(
+      true,
+    );
+    expect(readFileSync(agentFile('codex', home), 'utf8').startsWith('# groundtruth')).toBe(true);
+  });
+
+  it('gives every agent the same instructions', () => {
+    const home = scratchHome();
+    const [claude, codex] = installAgents('npx groundtruth', ['claude', 'codex'], home);
+    const body = (file: string) => readFileSync(file, 'utf8').slice(readFileSync(file, 'utf8').indexOf('# groundtruth'));
+    expect(body(codex!.path)).toBe(body(claude!.path));
+  });
+});
+
+describe('parseAgents', () => {
+  it('defaults to every agent', () => {
+    expect(parseAgents(undefined)).toEqual(AGENT_IDS);
+  });
+
+  it('parses a comma-separated list', () => {
+    expect(parseAgents('codex, cursor')).toEqual(['codex', 'cursor']);
+  });
+
+  it('refuses an unknown agent rather than silently skipping it', () => {
+    expect(() => parseAgents('codex,cursed')).toThrow(UnknownAgentError);
   });
 });
 
