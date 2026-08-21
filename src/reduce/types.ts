@@ -56,6 +56,52 @@ export interface FileMetrics {
   quadrant: Quadrant | null;
 }
 
+/**
+ * A directory, with its own files rolled into one unit.
+ *
+ * Membership is the files sitting *directly* in the directory, never its
+ * subdirectories: `app/api` and `app/api/v2` are two modules with a real
+ * dependency between them, and merging them would hide exactly the edge worth
+ * seeing. No depth is chosen and no directory is judged to be "the real"
+ * boundary — every directory holding files is reported, and ranking decides
+ * which are worth showing.
+ */
+export interface ModuleFact {
+  /** Repo-relative directory. '' is the repository root. */
+  path: string;
+  /** Files directly in this directory. */
+  files: number;
+  /** Of those, the ones a language pack claims, so import edges are knowable. */
+  sourceFiles: number;
+  /**
+   * Distinct commits touching any member — not the sum of its files' commits.
+   * One commit changing three files in the same module is one commit to it.
+   */
+  commits: number;
+  /** Distinct author addresses across the module. Counted only; no addresses are carried. */
+  authors: number;
+  lastChangedAt: string | null;
+  /** Modules importing this one. The rolled-up equivalent of fan-in. */
+  importedBy: number;
+  /** Modules this one imports. */
+  imports: number;
+  /** Most significant members, in the same order the file ranking uses. */
+  topFiles: string[];
+}
+
+/**
+ * One module importing another.
+ *
+ * Edges inside a module are dropped: they say nothing about how the pieces fit
+ * together, and on any real repository they outnumber the ones that do.
+ */
+export interface ModuleEdge {
+  from: string;
+  to: string;
+  /** Distinct files in `from` that import something in `to`. */
+  files: number;
+}
+
 export interface CoChangeCluster {
   files: string[];
   /** Strongest pair score inside the cluster, 0 to 1. */
@@ -156,6 +202,10 @@ export interface ReducedRepo {
     quadrantCounts: Record<Quadrant, number>;
   };
   commands: CommandFact[];
+  /** Directories rolled into units, most depended-upon first. */
+  modules: ModuleFact[];
+  /** Dependencies between those modules, strongest first. */
+  moduleEdges: ModuleEdge[];
   /** Documentation found in the repository, ranked by likely signal. */
   docs: DocFact[];
   entryPoints: EntryPointFact[];

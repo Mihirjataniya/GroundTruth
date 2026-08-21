@@ -47,6 +47,8 @@ function reduced(head: string): ReducedRepo {
       quadrantCounts: { 'hot-core': 0, bedrock: 0, 'active-edge': 0, periphery: 0 },
     },
     commands: [],
+    modules: [],
+    moduleEdges: [],
     docs: [],
     entryPoints: [],
     files: [],

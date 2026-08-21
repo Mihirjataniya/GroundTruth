@@ -5,6 +5,7 @@ import { BRIEF_FILE, FINDINGS_DIR, type PlanPhase } from './types.js';
 const SHORTLIST = 15;
 const MAX_CLUSTERS = 6;
 const MAX_COMMANDS = 12;
+const MAX_MODULE_EDGES = 20;
 
 /**
  * Phase 0 — read the documentation, and work out how much of it is still true.
@@ -101,16 +102,25 @@ export function corePhase(r: ReducedRepo): PlanPhase | null {
       'Some of these will turn out to be unremarkable — shared presentational components, barrel files, type-only modules. Say so plainly; that is a useful finding, not a failure.',
       'If a file turns out to be central in a way the numbers did not show, note that too, along with what gave it away.',
     ],
-    evidence: shortlist.map(
-      (f) =>
-        `\`${f.path}\` — imported by ${f.fanIn ?? '?'}, imports ${f.fanOut ?? '?'} internal ` +
-        `file${f.fanOut === 1 ? '' : 's'}, ${f.commits} commit${f.commits === 1 ? '' : 's'}` +
-        `${f.lastChangedAt ? `, last changed ${f.lastChangedAt}` : ''}`,
-    ),
+    evidence: [
+      ...moduleEvidence(r),
+      ...shortlist.map(
+        (f) =>
+          `\`${f.path}\` — imported by ${f.fanIn ?? '?'}, imports ${f.fanOut ?? '?'} internal ` +
+          `file${f.fanOut === 1 ? '' : 's'}, ${f.commits} commit${f.commits === 1 ? '' : 's'}` +
+          `${f.lastChangedAt ? `, last changed ${f.lastChangedAt}` : ''}`,
+      ),
+    ],
     questions: [
       'Which of these hold real logic, and which are shared plumbing or presentation?',
       'Which would a newcomer most need to read before making their first change, and why?',
       'Did any file contradict what its import count suggested?',
+      ...(r.moduleEdges.length
+        ? [
+            'What is each directory in the dependency map actually for — in the words someone on this project would use, not its folder name?',
+            'Does the dependency map match how the code is really layered, or does it cut across it?',
+          ]
+        : []),
     ],
   };
 }
@@ -170,6 +180,30 @@ export function featurePhase(r: ReducedRepo): PlanPhase | null {
       'Is any obvious feature of this project missing from these groups entirely?',
     ],
   };
+}
+
+/**
+ * The dependency map, as evidence the core phase reads before the files.
+ *
+ * Handed over first because it is the cheapest orientation available: a dozen
+ * lines that say how the project is arranged, where a shortlist of files says
+ * only which of them are busy. An agent that reads the files without it has to
+ * infer the layering from fifteen separate reads.
+ */
+function moduleEvidence(r: ReducedRepo): string[] {
+  if (r.moduleEdges.length === 0) return [];
+
+  const out = [
+    `**How the directories depend on each other** — \`A → B\` means files in A import files in B. ` +
+      `Directories are just where files sit on disk; whether each is a meaningful unit is one of the things to work out.`,
+  ];
+  for (const e of r.moduleEdges.slice(0, MAX_MODULE_EDGES)) {
+    out.push(`  - \`${e.from || '(root)'}\` → \`${e.to || '(root)'}\` (${e.files} file${e.files === 1 ? '' : 's'})`);
+  }
+  if (r.moduleEdges.length > MAX_MODULE_EDGES) {
+    out.push(`  - … ${r.moduleEdges.length - MAX_MODULE_EDGES} further dependencies, in \`.groundtruth/repo.json\``);
+  }
+  return out;
 }
 
 /** Machine-generated dependency trees. Real files, real history, nothing to learn by reading. */

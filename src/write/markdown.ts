@@ -17,9 +17,9 @@ export interface BriefContext {
  * duplicate — and the budget is better spent on the half that came from
  * reading the code.
  */
-const AGENT_LIMITS = { bedrock: 12, hotCore: 12, activeEdge: 8, clusters: 6, commands: 8 };
-const BRIEFED_LIMITS = { bedrock: 5, hotCore: 5, activeEdge: 3, clusters: 3, commands: 8 };
-const HUMAN_LIMITS = { perQuadrant: 15, clusters: 10 };
+const AGENT_LIMITS = { bedrock: 12, hotCore: 12, activeEdge: 8, clusters: 6, commands: 8, moduleEdges: 14 };
+const BRIEFED_LIMITS = { bedrock: 5, hotCore: 5, activeEdge: 3, clusters: 3, commands: 8, moduleEdges: 8 };
+const HUMAN_LIMITS = { perQuadrant: 15, clusters: 10, modules: 25, moduleEdges: 40 };
 
 /**
  * The block written into CLAUDE.md, AGENTS.md and friends.
@@ -76,6 +76,17 @@ export function renderAgentBlock(r: ReducedRepo, brief?: BriefContext | null): s
     // these from the repository root does nothing at all.
     for (const c of runnable) {
       w(`- \`${c.command}\`${c.directory ? ` — run in \`${c.directory}/\`` : ''} (${c.kind})`);
+    }
+  }
+
+  if (r.moduleEdges.length) {
+    w();
+    w(`### How the directories depend on each other`);
+    w();
+    w(`\`A → B\` means files in A import files in B. Imports inside one directory are left out.`);
+    w();
+    for (const e of r.moduleEdges.slice(0, limits.moduleEdges)) {
+      w(`- \`${e.from || '(root)'}\` → \`${e.to || '(root)'}\` (${plural(e.files, 'file')})`);
     }
   }
 
@@ -226,6 +237,41 @@ export function renderOrientation(r: ReducedRepo): string {
     w(`## Where to start reading`);
     w();
     for (const e of entries) w(`- \`${e.path}\` — declared as \`${e.field}\``);
+  }
+
+  if (r.modules.length > 1) {
+    w();
+    w(`## How it is put together`);
+    w();
+    w(
+      `Each row is a directory, counted from the files directly inside it. The groupings are ` +
+        `where the files happen to sit on disk — the dependencies between them are measured, but ` +
+        `nothing here verified that a directory is a meaningful unit.`,
+    );
+    w();
+    w(`| Directory | Files | Depended on by | Commits | Last changed |`);
+    w(`| --- | --: | --: | --: | --- |`);
+    for (const m of r.modules.slice(0, HUMAN_LIMITS.modules)) {
+      w(
+        `| \`${m.path || '(root)'}\` | ${m.files} | ${m.importedBy} | ${m.commits} | ${m.lastChangedAt ?? '—'} |`,
+      );
+    }
+
+    if (r.moduleEdges.length) {
+      w();
+      w(`### What depends on what`);
+      w();
+      w(
+        `Read \`A → B\` as "files in A import files in B". Imports within a single directory are ` +
+          `left out; the count is how many separate files carry the dependency.`,
+      );
+      w();
+      for (const e of r.moduleEdges.slice(0, HUMAN_LIMITS.moduleEdges)) {
+        w(
+          `- \`${e.from || '(root)'}\` → \`${e.to || '(root)'}\` — ${plural(e.files, 'file')}`,
+        );
+      }
+    }
   }
 
   const sections: Array<[Quadrant, string, string]> = [

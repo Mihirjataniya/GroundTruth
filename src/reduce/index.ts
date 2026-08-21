@@ -4,6 +4,7 @@ import { computeCoChange } from './cochange.js';
 import { deriveCommands } from './commands.js';
 import { summariseDocs } from './docs.js';
 import { computeFileMetrics, selectTopFiles } from './metrics.js';
+import { computeModules } from './modules.js';
 import {
   REDUCE_SCHEMA_VERSION,
   type LanguageSummary,
@@ -14,6 +15,7 @@ import {
 
 export * from './types.js';
 export { computeCoChange } from './cochange.js';
+export { computeModules, moduleOf } from './modules.js';
 export { deriveCommands } from './commands.js';
 export { computeFileMetrics, percentileRank, quadrantOf, selectTopFiles } from './metrics.js';
 
@@ -91,6 +93,13 @@ export function reduce(
   };
   for (const m of metrics) if (m.quadrant) quadrantCounts[m.quadrant]++;
 
+  // Modules are rolled up from every file, not from the selection below. A
+  // module must be sized by everything in it; counting only the files that
+  // survived the budget would report a large quiet directory as a small one.
+  const ranked = selectTopFiles(metrics, metrics.length);
+  const modules = computeModules(collected, ranked);
+  gaps.push(...modules.gaps);
+
   const selected = selectTopFiles(metrics, topFiles);
   if (selected.length < metrics.length) {
     gaps.push({
@@ -159,6 +168,8 @@ export function reduce(
       quadrantCounts,
     },
     commands: deriveCommands(collected.tooling),
+    modules: modules.modules,
+    moduleEdges: modules.edges,
     docs: summariseDocs(collected, metrics),
     entryPoints: collected.tooling.packages.flatMap((p) => p.entryPoints),
     files: selected,

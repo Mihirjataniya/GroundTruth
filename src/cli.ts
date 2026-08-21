@@ -380,6 +380,15 @@ function printReduced(r: ReducedRepo): void {
     }
   }
 
+  if (r.moduleEdges.length) {
+    w('');
+    w('how the directories depend on each other — A → B means A imports B');
+    for (const e of r.moduleEdges.slice(0, 15)) {
+      w(`  ${(e.from || '(root)').padEnd(28)} → ${(e.to || '(root)').padEnd(28)} ${e.files} file${e.files === 1 ? '' : 's'}`);
+    }
+    if (r.moduleEdges.length > 15) w(`  … ${r.moduleEdges.length - 15} more`);
+  }
+
   // Labels state what was counted. Calling high fan-in "highest risk" asserts a
   // consequence nothing here measures — see the reach-not-severity gap.
   const labels: Record<Quadrant, string> = {

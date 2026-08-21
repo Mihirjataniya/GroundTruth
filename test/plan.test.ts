@@ -46,6 +46,8 @@ function repo(over: Partial<ReducedRepo> = {}): ReducedRepo {
       { kind: 'test', command: 'npm run test', directory: '', evidence: 'package.json scripts.test' },
     ],
     entryPoints: [],
+    modules: [],
+    moduleEdges: [],
     docs: [],
     files: [
       file({ path: 'src/core.ts', fanIn: 9, fanOut: 2, commits: 3 }),
