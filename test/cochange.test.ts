@@ -105,6 +105,7 @@ describe('deriveCommands', () => {
         entryPoints: [],
       },
     ],
+    pythonPackages: [],
     workflows: [],
     unparsed: [],
     ...over,
@@ -125,6 +126,7 @@ describe('deriveCommands', () => {
         { ...base, path: 'client/package.json', name: 'client', scripts: { dev: 'vite' } },
         { ...base, path: 'server/package.json', name: 'server', scripts: { dev: 'nodemon' } },
       ],
+      pythonPackages: [],
       workflows: [],
       unparsed: [],
     });
@@ -138,6 +140,7 @@ describe('deriveCommands', () => {
     const base = tooling().packages[0]!;
     const commands = deriveCommands({
       packages: [{ ...base, path: 'server/package.json' }],
+      pythonPackages: [],
       workflows: [],
       unparsed: [],
     });
@@ -169,6 +172,7 @@ describe('deriveCommands', () => {
 
     const commands = deriveCommands(
       tooling({
+        pythonPackages: [],
         workflows: [
           {
             path: '.github/workflows/deploy.yml',

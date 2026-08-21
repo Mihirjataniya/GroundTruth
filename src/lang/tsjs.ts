@@ -1,5 +1,15 @@
+import path from 'node:path';
+import { aliasConfigFor, type AliasConfig } from '../collect/tsconfig.js';
 import { blankComments } from './strip.js';
-import type { LanguagePack } from './types.js';
+import type { LanguagePack, ResolveContext, Resolution } from './types.js';
+
+export const NODE_BUILTINS = new Set([
+  'assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants',
+  'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain', 'events', 'fs', 'http',
+  'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks', 'process',
+  'punycode', 'querystring', 'readline', 'repl', 'stream', 'string_decoder', 'sys',
+  'timers', 'tls', 'trace_events', 'tty', 'url', 'util', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib',
+]);
 
 /**
  * Every form that names another module.
@@ -76,11 +86,136 @@ export const tsJsPack: LanguagePack = {
         return [ext];
     }
   },
+
+  resolve: resolveNodeSpecifier,
 };
 
-export const packs: LanguagePack[] = [tsJsPack];
+/**
+ * Resolve one specifier under Node and TypeScript's rules.
+ *
+ * Every branch either produces a path that exists in the repository or an
+ * explicit reason it could not. There is no fallback that invents an edge.
+ */
+export function resolveNodeSpecifier(
+  fromFile: string,
+  rawSpec: string,
+  ctx: ResolveContext,
+): Resolution {
+  if (rawSpec.startsWith('node:')) {
+    return { kind: 'external', name: rawSpec, builtin: true, declared: true };
+  }
 
-/** The pack that claims a given file extension, if any. */
-export function packForExtension(ext: string): LanguagePack | null {
-  return packs.find((p) => p.extensions.includes(ext.toLowerCase())) ?? null;
+  const spec = stripBundlerQuery(rawSpec);
+
+  // Relative — the common case, and the only one that needs no configuration.
+  if (spec.startsWith('./') || spec.startsWith('../')) {
+    const base = joinFrom(path.posix.dirname(fromFile), spec);
+    const hit = ctx.probe(base);
+    return hit ? { kind: 'internal', path: hit } : { kind: 'unresolved', reason: 'target-missing' };
+  }
+
+  if (spec.startsWith('/')) {
+    return { kind: 'unresolved', reason: 'absolute-specifier' };
+  }
+
+  // package.json `imports` (#alias). Resolving these needs the imports map,
+  // which this version does not read — so it says so rather than guessing.
+  if (spec.startsWith('#')) {
+    return { kind: 'unresolved', reason: 'subpath-imports-unsupported' };
+  }
+
+  if (NODE_BUILTINS.has(spec)) {
+    return { kind: 'external', name: spec, builtin: true, declared: true };
+  }
+
+  // tsconfig `paths` win over everything else: they are an explicit statement
+  // about where a specifier points.
+  const config = aliasConfigFor(ctx.aliasConfigs, fromFile);
+  if (config) {
+    const aliased = matchAlias(config, spec);
+    if (aliased.matched) {
+      for (const candidate of aliased.targets) {
+        const hit = ctx.probe(candidate);
+        if (hit) return { kind: 'internal', path: hit };
+      }
+      return { kind: 'unresolved', reason: 'alias-target-missing' };
+    }
+  }
+
+  const pkgName = packageNameOf(spec);
+
+  // A sibling workspace package is a real internal edge, even though the
+  // specifier looks external.
+  const workspace = ctx.workspaces.get(pkgName);
+  if (workspace) {
+    const subpath = spec.slice(pkgName.length).replace(/^\//, '');
+    if (subpath) {
+      const hit = ctx.probe(path.posix.join(workspace.dir, subpath));
+      if (hit) return { kind: 'internal', path: hit };
+      return { kind: 'unresolved', reason: 'workspace-subpath-missing' };
+    }
+    if (workspace.entries.length) return { kind: 'internal', path: workspace.entries[0]! };
+    const fallback =
+      ctx.probe(path.posix.join(workspace.dir, 'index')) ??
+      ctx.probe(path.posix.join(workspace.dir, 'src/index'));
+    if (fallback) return { kind: 'internal', path: fallback };
+    return { kind: 'unresolved', reason: 'workspace-entry-unknown' };
+  }
+
+  // A declared dependency is strong evidence the specifier is external, and it
+  // stops a baseUrl probe from matching a same-named directory by accident.
+  if (ctx.declaredDeps.has(pkgName)) {
+    return { kind: 'external', name: pkgName, builtin: false, declared: true };
+  }
+
+  if (config?.baseUrl !== null && config?.baseUrl !== undefined) {
+    const hit = ctx.probe(path.posix.join(config.baseUrl, spec));
+    if (hit) return { kind: 'internal', path: hit };
+  }
+
+  return { kind: 'external', name: pkgName, builtin: false, declared: false };
+}
+
+/** Apply tsconfig `paths`, honouring the single-`*` wildcard TypeScript allows. */
+function matchAlias(config: AliasConfig, spec: string): { matched: boolean; targets: string[] } {
+  for (const [pattern, targets] of Object.entries(config.paths)) {
+    const star = pattern.indexOf('*');
+    if (star === -1) {
+      if (pattern === spec) return { matched: true, targets };
+      continue;
+    }
+    const prefix = pattern.slice(0, star);
+    const suffix = pattern.slice(star + 1);
+    if (spec.length >= prefix.length + suffix.length && spec.startsWith(prefix) && spec.endsWith(suffix)) {
+      const wildcard = spec.slice(prefix.length, spec.length - suffix.length);
+      return { matched: true, targets: targets.map((t) => t.replace('*', wildcard)) };
+    }
+  }
+  return { matched: false, targets: [] };
+}
+
+/**
+ * Drop a bundler query suffix.
+ *
+ * Vite, webpack and Rollup all accept `./Thing.tsx?raw`, `?url`, `?worker`,
+ * `?inline` and similar, which change how the module is loaded but not which
+ * file is meant. Left in place they resolve to nothing, so a real dependency
+ * on a real file is reported as missing — one project had seven imports of
+ * files that plainly existed disappear this way.
+ */
+function stripBundlerQuery(spec: string): string {
+  const q = spec.indexOf('?');
+  return q > 0 ? spec.slice(0, q) : spec;
+}
+
+/** 'lodash/fp' -> 'lodash', '@scope/pkg/sub' -> '@scope/pkg'. */
+function packageNameOf(spec: string): string {
+  const parts = spec.split('/');
+  if (spec.startsWith('@') && parts.length >= 2) return `${parts[0]}/${parts[1]}`;
+  return parts[0] ?? spec;
+}
+
+function joinFrom(dir: string, spec: string): string {
+  const joined = dir === '.' || dir === '' ? spec : path.posix.join(dir, spec);
+  return path.posix.normalize(joined).replace(/^\.\//, '');
 }

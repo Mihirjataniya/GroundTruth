@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { packForExtension, packs } from '../lang/tsjs.js';
-import type { LanguagePack } from '../lang/types.js';
+import { packForExtension, packs } from '../lang/index.js';
+import type { LanguagePack, ResolveContext, Resolution, WorkspaceTarget } from '../lang/types.js';
 import type {
   ExternalImportFact,
   FileFact,
@@ -9,203 +9,89 @@ import type {
   ImportEdge,
   ImportFacts,
   PackageManifestFact,
+  PythonManifestFact,
   UnresolvedImportFact,
 } from '../types.js';
-import { aliasConfigFor, collectAliasConfigs, type AliasConfig } from './tsconfig.js';
+import { collectAliasConfigs } from './tsconfig.js';
 
 const READ_CONCURRENCY = 32;
 /** Minified bundles and generated blobs produce noise, not architecture. */
 const MAX_SOURCE_BYTES = 2_000_000;
 const MAX_SCAN_FILES = 50_000;
 
-const NODE_BUILTINS = new Set([
-  'assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants',
-  'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain', 'events', 'fs', 'http',
-  'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks', 'process',
-  'punycode', 'querystring', 'readline', 'repl', 'stream', 'string_decoder', 'sys',
-  'timers', 'tls', 'trace_events', 'tty', 'url', 'util', 'v8', 'vm', 'wasi', 'worker_threads', 'zlib',
-]);
-
-export interface WorkspaceTarget {
-  dir: string;
-  /** Tracked entry files declared by that package's manifest. */
-  entries: string[];
-}
-
-export interface ResolveContext {
-  pack: LanguagePack;
-  tracked: Set<string>;
-  aliasConfigs: AliasConfig[];
-  /** Package name -> location, for imports that cross workspace boundaries. */
-  workspaces: Map<string, WorkspaceTarget>;
-  /** Every dependency named by any manifest in the repo. */
-  declaredDeps: Set<string>;
-}
-
-export type Resolution =
-  | { kind: 'internal'; path: string }
-  | { kind: 'external'; name: string; builtin: boolean; declared: boolean }
-  | { kind: 'unresolved'; reason: string };
+export type { WorkspaceTarget, ResolveContext, Resolution } from '../lang/types.js';
 
 /**
- * Resolve one specifier to a tracked file, an external package, or nothing.
+ * Resolve one specifier by handing it to the pack that claims the file.
  *
- * Pure and exported, because this is where "derived, not guessed" is won or
- * lost: every branch either produces a path that exists in the repository or
- * an explicit reason it could not. There is no fallback that invents an edge.
+ * Kept as a named export because this is where "derived, not guessed" is won
+ * or lost, and because the rules differ enough between languages that the
+ * collector must not hold any of them: Node's `@scope/pkg` names and tsconfig
+ * aliases say nothing about Python, whose relative imports are leading dots.
  */
 export function resolveSpecifier(fromFile: string, rawSpec: string, ctx: ResolveContext): Resolution {
-  if (rawSpec.startsWith('node:')) {
-    return { kind: 'external', name: rawSpec, builtin: true, declared: true };
-  }
-
-  const spec = stripBundlerQuery(rawSpec);
-
-  // Relative — the common case, and the only one that needs no configuration.
-  if (spec.startsWith('./') || spec.startsWith('../')) {
-    const base = joinFrom(path.posix.dirname(fromFile), spec);
-    const hit = probe(base, ctx);
-    return hit
-      ? { kind: 'internal', path: hit }
-      : { kind: 'unresolved', reason: 'target-missing' };
-  }
-
-  if (spec.startsWith('/')) {
-    return { kind: 'unresolved', reason: 'absolute-specifier' };
-  }
-
-  // package.json `imports` (#alias). Resolving these needs the imports map,
-  // which this version does not read — so it says so rather than guessing.
-  if (spec.startsWith('#')) {
-    return { kind: 'unresolved', reason: 'subpath-imports-unsupported' };
-  }
-
-  if (NODE_BUILTINS.has(spec)) {
-    return { kind: 'external', name: spec, builtin: true, declared: true };
-  }
-
-  // tsconfig `paths` win over everything else: they are an explicit statement
-  // about where a specifier points.
-  const config = aliasConfigFor(ctx.aliasConfigs, fromFile);
-  if (config) {
-    const aliased = matchAlias(config, spec);
-    if (aliased.matched) {
-      for (const candidate of aliased.targets) {
-        const hit = probe(candidate, ctx);
-        if (hit) return { kind: 'internal', path: hit };
-      }
-      return { kind: 'unresolved', reason: 'alias-target-missing' };
-    }
-  }
-
-  const pkgName = packageNameOf(spec);
-
-  // A sibling workspace package is a real internal edge, even though the
-  // specifier looks external.
-  const workspace = ctx.workspaces.get(pkgName);
-  if (workspace) {
-    const subpath = spec.slice(pkgName.length).replace(/^\//, '');
-    if (subpath) {
-      const hit = probe(path.posix.join(workspace.dir, subpath), ctx);
-      if (hit) return { kind: 'internal', path: hit };
-      return { kind: 'unresolved', reason: 'workspace-subpath-missing' };
-    }
-    if (workspace.entries.length) return { kind: 'internal', path: workspace.entries[0]! };
-    const fallback =
-      probe(path.posix.join(workspace.dir, 'index'), ctx) ??
-      probe(path.posix.join(workspace.dir, 'src/index'), ctx);
-    if (fallback) return { kind: 'internal', path: fallback };
-    return { kind: 'unresolved', reason: 'workspace-entry-unknown' };
-  }
-
-  // A declared dependency is strong evidence the specifier is external, and it
-  // stops a baseUrl probe from matching a same-named directory by accident.
-  if (ctx.declaredDeps.has(pkgName)) {
-    return { kind: 'external', name: pkgName, builtin: false, declared: true };
-  }
-
-  if (config?.baseUrl !== null && config?.baseUrl !== undefined) {
-    const hit = probe(path.posix.join(config.baseUrl, spec), ctx);
-    if (hit) return { kind: 'internal', path: hit };
-  }
-
-  return { kind: 'external', name: pkgName, builtin: false, declared: false };
+  return ctx.pack.resolve(fromFile, rawSpec, ctx);
 }
 
 /**
  * Try the candidate paths a specifier could mean, in priority order.
  *
  * Returns only paths that are tracked files — a resolution that cannot be
- * pointed at a real file is not a resolution.
+ * pointed at a real file is not a resolution. Shared by every pack: the
+ * candidate *names* are language-specific and come from the pack, but the
+ * question asked of each of them is not.
  */
-function probe(base: string, ctx: ResolveContext): string | null {
+export function probeWith(base: string, pack: LanguagePack, tracked: Set<string>): string | null {
   const clean = base.replace(/\/+$/, '');
-  if (ctx.tracked.has(clean)) return clean;
+  if (clean === '') return null;
+  if (tracked.has(clean)) return clean;
 
   const ext = path.posix.extname(clean);
   if (ext) {
     const stem = clean.slice(0, -ext.length);
-    for (const candidate of ctx.pack.rewriteExtension(ext)) {
-      if (ctx.tracked.has(stem + candidate)) return stem + candidate;
+    for (const candidate of pack.rewriteExtension(ext)) {
+      if (tracked.has(stem + candidate)) return stem + candidate;
     }
   }
 
-  for (const e of ctx.pack.resolveExtensions) {
-    if (ctx.tracked.has(clean + e)) return clean + e;
+  for (const e of pack.resolveExtensions) {
+    if (tracked.has(clean + e)) return clean + e;
   }
 
-  for (const idx of ctx.pack.indexNames) {
-    for (const e of ctx.pack.resolveExtensions) {
+  for (const idx of pack.indexNames) {
+    for (const e of pack.resolveExtensions) {
       const candidate = `${clean}/${idx}${e}`;
-      if (ctx.tracked.has(candidate)) return candidate;
+      if (tracked.has(candidate)) return candidate;
     }
   }
 
   return null;
 }
 
-/** Apply tsconfig `paths`, honouring the single-`*` wildcard TypeScript allows. */
-function matchAlias(config: AliasConfig, spec: string): { matched: boolean; targets: string[] } {
-  for (const [pattern, targets] of Object.entries(config.paths)) {
-    const star = pattern.indexOf('*');
-    if (star === -1) {
-      if (pattern === spec) return { matched: true, targets };
-      continue;
-    }
-    const prefix = pattern.slice(0, star);
-    const suffix = pattern.slice(star + 1);
-    if (spec.length >= prefix.length + suffix.length && spec.startsWith(prefix) && spec.endsWith(suffix)) {
-      const wildcard = spec.slice(prefix.length, spec.length - suffix.length);
-      return { matched: true, targets: targets.map((t) => t.replace('*', wildcard)) };
+/**
+ * Directories an absolute import is resolved against.
+ *
+ * The repository root always counts. `src/` is added when it exists because
+ * the src-layout is the recommended Python packaging shape, and under it
+ * `import myapp` means `src/myapp/` — a path that resolves against nothing
+ * else. Both are read off the tracked file list rather than assumed.
+ */
+export function sourceRootsOf(trackedPaths: string[]): string[] {
+  const roots = new Set<string>(['']);
+  for (const p of trackedPaths) {
+    if (p.startsWith('src/')) roots.add('src');
+    // A directory holding a Python packaging manifest is an import root for
+    // the package it declares.
+    const base = path.posix.basename(p);
+    if (base === 'pyproject.toml' || base === 'setup.py' || base === 'setup.cfg') {
+      const dir = path.posix.dirname(p);
+      roots.add(dir === '.' ? '' : dir);
+      if (trackedPaths.some((t) => t.startsWith(dir === '.' ? 'src/' : `${dir}/src/`))) {
+        roots.add(dir === '.' ? 'src' : `${dir}/src`);
+      }
     }
   }
-  return { matched: false, targets: [] };
-}
-
-/**
- * Drop a bundler query suffix.
- *
- * Vite, webpack and Rollup all accept `./Thing.tsx?raw`, `?url`, `?worker`,
- * `?inline` and similar, which change how the module is loaded but not which
- * file is meant. Left in place they resolve to nothing, so a real dependency
- * on a real file is reported as missing — one project had seven imports of
- * files that plainly existed disappear this way.
- */
-function stripBundlerQuery(spec: string): string {
-  const q = spec.indexOf('?');
-  return q > 0 ? spec.slice(0, q) : spec;
-}
-
-/** 'lodash/fp' -> 'lodash', '@scope/pkg/sub' -> '@scope/pkg'. */
-function packageNameOf(spec: string): string {
-  const parts = spec.split('/');
-  if (spec.startsWith('@') && parts.length >= 2) return `${parts[0]}/${parts[1]}`;
-  return parts[0] ?? spec;
-}
-
-function joinFrom(dir: string, spec: string): string {
-  const joined = dir === '.' || dir === '' ? spec : path.posix.join(dir, spec);
-  return path.posix.normalize(joined).replace(/^\.\//, '');
+  return [...roots].sort((a, b) => a.length - b.length || a.localeCompare(b));
 }
 
 /**
@@ -215,10 +101,12 @@ export async function collectImports(
   root: string,
   files: FileFact[],
   packages: PackageManifestFact[],
+  pythonPackages: PythonManifestFact[] = [],
 ): Promise<{ imports: ImportFacts; gaps: Gap[] }> {
   const trackedPaths = files.map((f) => f.path);
   const tracked = new Set(trackedPaths);
   const { configs, gaps: configGaps } = await collectAliasConfigs(root, trackedPaths);
+  const sourceRoots = sourceRootsOf(trackedPaths);
   const gaps: Gap[] = [...configGaps];
 
   const workspaces = new Map<string, WorkspaceTarget>();
@@ -244,6 +132,11 @@ export async function collectImports(
     }
   }
 
+  for (const pkg of pythonPackages) {
+    for (const d of pkg.dependencies) declaredDeps.add(d);
+    for (const d of pkg.optionalDependencies) declaredDeps.add(d);
+  }
+
   const scannable = files.filter(
     (f) =>
       packForExtension(f.ext) !== null &&
@@ -255,6 +148,16 @@ export async function collectImports(
   const oversized = scannable.filter((f) => (f.bytes ?? 0) > MAX_SOURCE_BYTES);
   const eligible = scannable.filter((f) => (f.bytes ?? 0) <= MAX_SOURCE_BYTES);
   const capped = eligible.slice(0, MAX_SCAN_FILES);
+
+  // Which packs actually ran, rather than which are registered. With one pack
+  // the distinction was invisible; with two, naming a pack that claimed nothing
+  // would report a pure TypeScript repository as having been scanned for Python.
+  const packsUsed = new Set<string>();
+  for (const f of capped) {
+    const pack = packForExtension(f.ext);
+    if (pack) packsUsed.add(pack.id);
+  }
+  const ranPython = packsUsed.has('python');
 
   if (oversized.length) {
     gaps.push({
@@ -294,7 +197,15 @@ export async function collectImports(
         continue;
       }
 
-      const ctx: ResolveContext = { pack, tracked, aliasConfigs: configs, workspaces, declaredDeps };
+      const ctx: ResolveContext = {
+        pack,
+        tracked,
+        declaredDeps,
+        sourceRoots,
+        probe: (base) => probeWith(base, pack, tracked),
+        aliasConfigs: configs,
+        workspaces,
+      };
       const seenExternalHere = new Set<string>();
 
       for (const spec of pack.extractSpecifiers(source)) {
@@ -358,6 +269,20 @@ export async function collectImports(
     });
   }
 
+  // Python is the one ecosystem where the name you import and the name a
+  // manifest declares routinely differ — `import yaml` against `PyYAML`. The
+  // mapping that reconciles them is a fixed table and cannot be complete, so
+  // anything it misses appears as undeclared and the reader is told why.
+  const undeclared = [...externals.values()].filter((e) => !e.declared && !e.builtin);
+  if (ranPython && undeclared.length > 0) {
+    gaps.push({
+      kind: 'python-distribution-names',
+      detail:
+        'A Python package can be imported under a different name than the one a manifest declares (`import yaml` for `PyYAML`). Common cases are mapped, but the table is not exhaustive, so a package listed as imported-but-undeclared may in fact be declared under its distribution name.',
+      count: undeclared.length,
+    });
+  }
+
   if (unclaimed > 0) {
     const byExt = new Map<string, number>();
     for (const f of files) {
@@ -373,7 +298,7 @@ export async function collectImports(
 
   return {
     imports: {
-      packs: packs.map((p) => p.id),
+      packs: packs.filter((p) => packsUsed.has(p.id)).map((p) => p.id),
       scannedFiles: capped.length,
       unclaimedFiles: unclaimed,
       edges,

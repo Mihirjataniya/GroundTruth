@@ -11,10 +11,7 @@ const MAX_PACKAGES = 500;
 
 /** Manifests and CI configs this version detects but cannot parse. */
 const UNPARSED_MANIFESTS = [
-  'pyproject.toml',
   'setup.py',
-  'requirements.txt',
-  'Pipfile',
   'go.mod',
   'Cargo.toml',
   'pom.xml',

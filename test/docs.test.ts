@@ -10,7 +10,7 @@ function collected(paths: string[], commitTimes: number[] = []): CollectResult {
     repo: { root: '/r', head: 'abc', branch: 'main', shallow: false, dirty: false, headDate: null },
     files: paths.map((p) => ({ path: p, ext: p.includes('.') ? `.${p.split('.').pop()}` : '', bytes: 1000 })),
     untrackedDocs: [],
-    tooling: { packages: [], workflows: [], unparsed: [] },
+    tooling: { packages: [], pythonPackages: [], workflows: [], unparsed: [] },
     imports: {
       packs: [],
       scannedFiles: 0,

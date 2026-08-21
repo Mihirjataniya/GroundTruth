@@ -1,4 +1,65 @@
 /**
+ * Blank out Python comments and docstrings.
+ *
+ * Same purpose and same technique as the JavaScript scanner below, with the
+ * one addition that matters: triple-quoted strings. A module docstring showing
+ * how to use the module is the single most likely place in a Python file to
+ * find import-shaped text that is not an import, and blanking only `#` would
+ * record every example in every docstring as a real dependency.
+ */
+export function blankPythonComments(source: string): string {
+  const out = source.split('');
+  const n = source.length;
+  let i = 0;
+
+  while (i < n) {
+    const c = source[i]!;
+
+    // Triple-quoted strings first: a module or function docstring routinely
+    // contains a usage example, and `import requests` inside one would
+    // otherwise be recorded as a real dependency of the file.
+    if (c === '"' || c === "'") {
+      const triple = source.slice(i, i + 3);
+      if (triple === '"""' || triple === "'''") {
+        const close = source.indexOf(triple, i + 3);
+        const end = close === -1 ? n : close + 3;
+        for (let j = i; j < end; j++) if (out[j] !== '\n') out[j] = ' ';
+        i = end;
+        continue;
+      }
+
+      // Ordinary string: copied through untouched, so a `#` inside it is data.
+      const quote = c;
+      i++;
+      while (i < n) {
+        const ch = source[i]!;
+        if (ch === '\\') {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          i++;
+          break;
+        }
+        // An unterminated single-quoted string ends at the newline.
+        if (ch === '\n') break;
+        i++;
+      }
+      continue;
+    }
+
+    if (c === '#') {
+      while (i < n && source[i] !== '\n') out[i++] = ' ';
+      continue;
+    }
+
+    i++;
+  }
+
+  return out.join('');
+}
+
+/**
  * Blank out comments so import patterns cannot match inside them.
  *
  * Done with a character scanner rather than a regex because a regex cannot

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveSpecifier, type ResolveContext } from '../src/collect/imports.js';
+import { probeWith, resolveSpecifier, type ResolveContext } from '../src/collect/imports.js';
 import { tsJsPack } from '../src/lang/tsjs.js';
 import type { AliasConfig } from '../src/collect/tsconfig.js';
 
 function ctx(overrides: Partial<ResolveContext> = {}): ResolveContext {
-  return {
+  const base: ResolveContext = {
     pack: tsJsPack,
     tracked: new Set([
       'src/index.ts',
@@ -21,8 +21,11 @@ function ctx(overrides: Partial<ResolveContext> = {}): ResolveContext {
     aliasConfigs: [],
     workspaces: new Map(),
     declaredDeps: new Set(),
+    sourceRoots: [''],
+    probe: () => null,
     ...overrides,
   };
+  return { ...base, probe: (p: string) => probeWith(p, base.pack, base.tracked) };
 }
 
 describe('resolveSpecifier — relative', () => {

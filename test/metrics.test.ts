@@ -122,7 +122,7 @@ function collected(over: Partial<CollectResult> = {}): CollectResult {
       { path: 'README.md', ext: '.md', bytes: 100 },
     ],
     untrackedDocs: [],
-    tooling: { packages: [], workflows: [], unparsed: [] },
+    tooling: { packages: [], pythonPackages: [], workflows: [], unparsed: [] },
     imports: {
       packs: ['ts-js'],
       scannedFiles: 3,

@@ -7,7 +7,7 @@
  * `gaps`, not in a field with a plausible default.
  */
 
-export const COLLECT_SCHEMA_VERSION = 1;
+export const COLLECT_SCHEMA_VERSION = 2;
 
 export interface RepoMeta {
   /** Absolute path to the repository root (`git rev-parse --show-toplevel`). */
@@ -97,6 +97,29 @@ export interface PackageManifestFact {
   entryPoints: EntryPointFact[];
 }
 
+/**
+ * Dependencies declared by a Python project.
+ *
+ * Kept separate from `PackageManifestFact` rather than folded into it. The two
+ * look similar and are not: a `[project.scripts]` entry is a console script
+ * installed on PATH, not something `npm run` executes, and reusing the shape
+ * would let a later stage emit `npm run build` for a Python repository — the
+ * exact kind of plausible guess this tool exists to refuse.
+ */
+export interface PythonManifestFact {
+  /** Repo-relative path to the manifest. */
+  path: string;
+  kind: 'pyproject' | 'requirements' | 'pipfile';
+  name: string | null;
+  version: string | null;
+  /** The `requires-python` constraint, verbatim. Null when unstated. */
+  requiresPython: string | null;
+  /** Distribution names only; version constraints and markers are dropped. */
+  dependencies: string[];
+  /** Extras and dev groups, which are declared but not installed by default. */
+  optionalDependencies: string[];
+}
+
 export interface CiStepFact {
   name: string | null;
   /** Action reference for `uses:` steps. */
@@ -122,6 +145,8 @@ export interface CiWorkflowFact {
 
 export interface ToolingFacts {
   packages: PackageManifestFact[];
+  /** Python projects and requirement files, which declare dependencies but no runnable scripts. */
+  pythonPackages: PythonManifestFact[];
   workflows: CiWorkflowFact[];
   /**
    * Manifests and CI configs that were detected but not parsed by this version

@@ -1,4 +1,4 @@
-import { packForExtension } from '../lang/tsjs.js';
+import { packForExtension } from '../lang/index.js';
 import type { CollectResult } from '../types.js';
 import type { FileMetrics, Quadrant } from './types.js';
 

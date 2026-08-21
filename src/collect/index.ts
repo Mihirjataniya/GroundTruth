@@ -4,6 +4,7 @@ import { collectFiles } from './files.js';
 import { collectHistory } from './history.js';
 import { collectImports } from './imports.js';
 import { collectPackages } from './manifests.js';
+import { collectPythonManifests } from './pymanifests.js';
 import { collectUntrackedDocs } from './untracked.js';
 import { collectRepoMeta } from './repo.js';
 
@@ -18,6 +19,12 @@ export {
   DEFAULT_MAX_FILE_CHANGES,
 } from './history.js';
 export { collectPackages, parsePackageManifest } from './manifests.js';
+export {
+  collectPythonManifests,
+  parsePyproject,
+  parseRequirements,
+  requirementName,
+} from './pymanifests.js';
 export { collectUntrackedDocs } from './untracked.js';
 export { collectRepoMeta } from './repo.js';
 
@@ -41,15 +48,21 @@ export async function collect(dir: string, opts: CollectOptions = {}): Promise<C
   // Manifests and CI are found by filtering the tracked file list rather than
   // walking the filesystem, so they inherit .gitignore compliance for free.
   const trackedPaths = files.map((f) => f.path);
-  const [packages, workflows] = await Promise.all([
+  const [packages, pythonPackages, workflows] = await Promise.all([
     collectPackages(meta.root, trackedPaths),
+    collectPythonManifests(meta.root, trackedPaths),
     collectWorkflows(meta.root, trackedPaths),
   ]);
 
   // Imports run last: resolution needs the manifests, for workspace names and
   // for the declared-dependency list that keeps a baseUrl probe from claiming
   // an external package as an internal file.
-  const imports = await collectImports(meta.root, files, packages.packages);
+  const imports = await collectImports(
+    meta.root,
+    files,
+    packages.packages,
+    pythonPackages.manifests,
+  );
 
   return {
     schemaVersion: COLLECT_SCHEMA_VERSION,
@@ -59,6 +72,7 @@ export async function collect(dir: string, opts: CollectOptions = {}): Promise<C
     untrackedDocs: untracked.docs,
     tooling: {
       packages: packages.packages,
+      pythonPackages: pythonPackages.manifests,
       workflows: workflows.workflows,
       unparsed: [...packages.unparsed, ...workflows.unparsed].sort(),
     },
@@ -70,6 +84,7 @@ export async function collect(dir: string, opts: CollectOptions = {}): Promise<C
       ...fileGaps,
       ...history.gaps,
       ...packages.gaps,
+      ...pythonPackages.gaps,
       ...workflows.gaps,
       ...imports.gaps,
       ...untracked.gaps,
