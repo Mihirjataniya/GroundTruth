@@ -86,6 +86,34 @@ If any phase could not be completed, say which and why. A partial investigation
 that is honest about its edges is useful; one that quietly skipped a phase is
 not.
 
+## Running \`pr-review\`
+
+When the user asks you to review a pull request or a branch:
+
+1. Derive what can be measured, and generate the review:
+
+   \`\`\`sh
+   ${command} pr-review 1234           # a pull request, by number
+   ${command} pr-review main..HEAD     # a branch, before it is raised
+   \`\`\`
+
+   This writes \`.groundtruth/review/<sha>/plan.md\`. It reads the repository and
+   GitHub; it changes no code and calls no model.
+
+2. Read that plan and carry out every phase in order, exactly as with \`onboard\`.
+
+3. The last phase writes \`groundtruth-review-<sha>.md\` — that is the review.
+
+Three things matter more here than anywhere else:
+
+- **Severity is yours.** The blast-radius numbers say how far a change travels,
+  never how much damage it does. A widely imported icon component and a widely
+  imported auth store score identically. Decide severity by reading the code.
+- **The description is a claim.** It says why the change was raised. The diff
+  says what it does. Where they disagree, that is the headline finding.
+- **Say what you did not check.** A review that quietly skipped the callers is
+  worse than one that admits it stopped.
+
 ## Other commands
 
 - \`${command} plan\` — regenerate the investigation plan only

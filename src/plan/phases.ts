@@ -404,7 +404,7 @@ export function briefPhase(): PlanPhase {
       'Write for an agent about to do unrelated work in this repository — not for a person, and not as a summary of your investigation.',
       'Keep it under about 400 words. It is loaded into every session and spends context that the actual task needs. Cut anything a competent agent would work out in one file read.',
       'Include, as briefly as each deserves: what the project is; the pieces and how they connect; the handful of files that genuinely matter and what each actually is; where each feature lives; what is needed to run it; and any trap that would cost someone an hour.',
-      'State conclusions, not evidence. "`config/index.ts` holds every external service credential" — not the reasoning that got you there.',
+      'State conclusions, not evidence. Name the file and say what it actually holds or does; leave out the reading and reasoning that got you there.',
       'Do not restate the measured numbers. Import counts and churn are already injected alongside this from the fact data; repeating them wastes the budget twice.',
       'Mark anything you inferred but did not verify, and anything still unknown. A future session must be able to tell what was checked from what was assumed.',
     ],

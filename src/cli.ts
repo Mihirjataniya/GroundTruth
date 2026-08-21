@@ -14,6 +14,20 @@ import {
   UnknownAgentError,
 } from './skill/index.js';
 import { reduce, type Quadrant, type ReducedRepo } from './reduce/index.js';
+import {
+  buildReviewPlan,
+  ensureIgnored,
+  renderReviewPlan,
+  review,
+  reviewFileFor,
+  reviewPlanFileFor,
+  BadRangeError,
+  MissingGitHubError,
+  PullRequestUnavailableError,
+  REVIEW_GITIGNORE_PATTERN,
+  REVIEW_GITIGNORE_PATTERNS,
+  type ReviewFacts,
+} from './review/index.js';
 import type { CollectResult } from './types.js';
 import {
   check,
@@ -26,6 +40,7 @@ import {
   UnknownPresetError,
   BRIEF_FILE,
   DATA_FILE,
+  DEFAULT_TARGETS,
   ORIENTATION_FILE,
   OUTPUT_DIR,
   PLAN_FILE,
@@ -291,6 +306,52 @@ cli
   });
 
 cli
+  .command('pr-review <range> [dir]', 'Derive what can be measured about one change (branch or PR)')
+  .option('--json', 'Print the review facts as JSON')
+  .option('--depth <n>', 'Hops to follow when computing blast radius', { default: 4 })
+  .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
+  .option('--facts-only', 'Print the measurements without writing a plan')
+  .option('--no-gitignore', 'Do not add the review file pattern to .gitignore')
+  .action(async (range: string, dir: string | undefined, options: Record<string, unknown>) => {
+    const target = path.resolve(dir ?? process.cwd());
+    const root = await repoRoot(target);
+    const facts = await review(target, range, {
+      maxCommits: Number(options.maxCommits),
+      maxDepth: Number(options.depth),
+      // A review left on disk by an earlier run must not read as drift.
+      ignoreDirtyPaths: [OUTPUT_DIR, ORIENTATION_FILE, ...REVIEW_GITIGNORE_PATTERNS, ...DEFAULT_TARGETS],
+    });
+
+    if (options.json) {
+      process.stdout.write(JSON.stringify(facts, null, 2) + '\n');
+      return;
+    }
+
+    printReview(facts);
+    if (options.factsOnly === true) return;
+
+    const planPath = reviewPlanFileFor(facts.range.head);
+    const markdown = renderReviewPlan(facts);
+    writeInto(root, planPath, markdown);
+
+    const reviewPath = reviewFileFor(facts.range.head);
+    const ignored =
+      options.gitignore === false ? 'skipped' : ensureIgnored(root, REVIEW_GITIGNORE_PATTERNS);
+
+    const w = (s: string) => process.stdout.write(s + '\n');
+    w(`plan    ${planPath}  (${(Buffer.byteLength(markdown) / 1024).toFixed(1)} KB)`);
+    w(`        ${buildReviewPlan(facts).length} phases · the review itself goes to ${reviewPath}`);
+    if (ignored === 'added' || ignored === 'created') {
+      w(`        added ${REVIEW_GITIGNORE_PATTERNS.join(' and ')} to .gitignore`);
+    }
+    w('');
+    w("Nothing has been reviewed yet — that is your agent's job. Give it:");
+    w('');
+    w(`  ${portableInstruction(planPath)}`);
+    w('');
+  });
+
+cli
   .command('check [dir]', 'Fail if the generated files no longer match HEAD')
   .option('--targets <list>', 'Comma-separated files that receive the generated block')
   .option('--preset <list>', `Agent presets instead of explicit targets (${PRESET_NAMES.join(', ')})`)
@@ -320,15 +381,47 @@ cli
     if (result.reason === 'stale' || result.reason === 'missing') process.exitCode = 1;
   });
 
+/**
+ * Failures that are a refusal, not a crash.
+ *
+ * A damaged managed block, a misspelt preset, a range that does not exist —
+ * each is something the user can fix, and the right response is to say so and
+ * stop rather than print a stack trace.
+ */
+function isExpected(err: unknown): boolean {
+  return (
+    err instanceof NotAGitRepoError ||
+    err instanceof BadRangeError ||
+    err instanceof MissingGitHubError ||
+    err instanceof PullRequestUnavailableError ||
+    err instanceof MalformedBlockError ||
+    err instanceof UnknownPresetError ||
+    err instanceof UnknownAgentError
+  );
+}
+
 cli.help();
 cli.version(version());
+
 try {
-  cli.parse();
+  // Parsed without running, so an unrecognised name can be caught first. cac
+  // does nothing at all for a command it does not know — no message, exit 0 —
+  // which turns a typo, or a command that used to exist under another name,
+  // into a run that looks like it succeeded and produced no output.
+  const parsed = cli.parse(process.argv, { run: false });
+
+  if (!cli.matchedCommand && parsed.args.length > 0) {
+    process.stderr.write(`Unknown command: ${parsed.args[0]}\n\n`);
+    cli.outputHelp();
+    process.exit(1);
+  }
+
+  await cli.runMatchedCommand();
 } catch (err) {
   // Argument validation throws before any promise exists, so the rejection
   // handler below never sees it.
-  if (err instanceof UnknownAgentError || err instanceof UnknownPresetError) {
-    process.stderr.write(`${err.message}\n`);
+  if (isExpected(err)) {
+    process.stderr.write(`${(err as Error).message}\n`);
     process.exit(1);
   }
   throw err;
@@ -632,18 +725,93 @@ function iso(d: Date): string {
 }
 
 process.on('unhandledRejection', (err) => {
-  // A damaged managed block is a refusal, not a crash: the user's own notes
-  // are in that file and the right response is to stop and explain. A misspelt
-  // preset or agent is the same shape of problem — writing to the default
-  // instead would look like it worked and put the block somewhere unread.
-  if (
-    err instanceof NotAGitRepoError ||
-    err instanceof MalformedBlockError ||
-    err instanceof UnknownPresetError ||
-    err instanceof UnknownAgentError
-  ) {
-    process.stderr.write(`${err.message}\n`);
+  if (isExpected(err)) {
+    process.stderr.write(`${(err as Error).message}
+`);
     process.exit(1);
   }
   throw err;
 });
+
+/**
+ * Human-readable view of one change.
+ *
+ * Ordered by what a reviewer needs first: what moved, then how far it reaches,
+ * then what history says should have moved with it. No severity appears
+ * anywhere — that judgement belongs to whoever reads the code.
+ */
+function printReview(r: ReviewFacts): void {
+  const w = (s: string) => process.stdout.write(s + '\n');
+
+  w('');
+  w(`${r.repoName ?? '(unnamed)'}  ${r.range.base.slice(0, 12)}..${r.range.head.slice(0, 12)}  (${r.range.baseRef} → ${r.range.headRef})`);
+  w(
+    `${r.files.length} file${r.files.length === 1 ? '' : 's'} changed, ` +
+      `${r.commits.length} commit${r.commits.length === 1 ? '' : 's'}`,
+  );
+
+  if (r.commits.length) {
+    w('');
+    w('what it says it does');
+    for (const c of r.commits.slice(0, 8)) w(`  ${c.sha.slice(0, 8)}  ${truncate(c.subject, 70)}`);
+    if (r.commits.length > 8) w(`  … ${r.commits.length - 8} more commits`);
+  }
+
+  w('');
+  w('what changed');
+  for (const f of r.files.slice(0, 20)) {
+    const lines = f.added === null && f.deleted === null ? 'binary' : `+${f.added ?? 0}/-${f.deleted ?? 0}`;
+    w(`  ${f.status.padEnd(9)} ${lines.padEnd(12)} ${f.path}${f.renamedFrom ? `  (was ${f.renamedFrom})` : ''}`);
+  }
+  if (r.files.length > 20) w(`  … ${r.files.length - 20} more files`);
+
+  const reaching = r.blast.filter((b) => b.total > 0);
+  if (reaching.length) {
+    w('');
+    w('how far a mistake here reaches — files importing the changed ones, directly or through others');
+    w(`  ${'direct'.padStart(6)} ${'total'.padStart(6)}  file`);
+    for (const b of reaching.slice(0, 12)) {
+      w(`  ${String(b.direct).padStart(6)} ${String(b.total).padStart(6)}${b.truncated ? '+' : ' '} ${b.path}`);
+    }
+    if (reaching.length > 12) w(`  … ${reaching.length - 12} more`);
+  }
+
+  if (r.omissions.length) {
+    w('');
+    w('usually changes alongside these, and is not in this change');
+    for (const o of r.omissions.slice(0, 12)) {
+      w(`  ${String(Math.round(o.ratio * 100)).padStart(3)}%  ${o.missing}`);
+      w(`        (with ${o.path}, ${o.together} of ${o.commits} commits)`);
+    }
+    if (r.omissions.length > 12) w(`  … ${r.omissions.length - 12} more`);
+  }
+
+  if (r.unreferenced.length) {
+    w('');
+    w('added, and imported by nothing — dead on arrival, or reached in a way imports cannot show');
+    for (const p of r.unreferenced) w(`  ${p}`);
+  }
+
+  if (r.newModuleEdges.length) {
+    w('');
+    w('directory dependencies this change introduces');
+    for (const e of r.newModuleEdges.slice(0, 10)) {
+      w(`  ${(e.from || '(root)')} → ${(e.to || '(root)')}   via ${e.via}`);
+    }
+  }
+
+  if (r.addedDependencies.length) {
+    w('');
+    w(`new dependencies declared: ${r.addedDependencies.join(', ')}`);
+  }
+
+  if (r.gaps.length) {
+    w('');
+    w('gaps — what this cannot tell you');
+    for (const g of r.gaps) w(`  [${g.kind}]${g.count !== undefined ? ` (${g.count})` : ''} ${g.detail}`);
+  }
+
+  w('');
+  w(`${buildReviewPlan(r).length} review phases would be generated for an agent to carry out.`);
+  w('');
+}
