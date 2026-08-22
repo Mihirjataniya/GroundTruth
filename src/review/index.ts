@@ -3,8 +3,16 @@ import { collect } from '../collect/index.js';
 import { moduleOf } from '../reduce/modules.js';
 import type { CollectOptions, Gap } from '../types.js';
 import { computeBlast } from './blast.js';
-import { collectDiff, collectRangeCommits, resolveRange } from './diff.js';
 import {
+  collectDiff,
+  collectRangeCommits,
+  currentBranch,
+  defaultBaseRef,
+  resolveRange,
+  BadRangeError,
+} from './diff.js';
+import {
+  currentBranchPullRequest,
   fetchPullRequest,
   fetchPullRequestRefs,
   isPullRequestRef,
@@ -17,7 +25,15 @@ import { REVIEW_SCHEMA_VERSION, type ReviewFacts } from './types.js';
 export * from './types.js';
 export { computeBlast, blastRadiusOf, reverseGraph, reachedOutside } from './blast.js';
 export { computeOmissions, OMISSION_DEFAULTS } from './omissions.js';
-export { collectDiff, collectRangeCommits, parseRange, resolveRange, BadRangeError } from './diff.js';
+export {
+  collectDiff,
+  collectRangeCommits,
+  currentBranch,
+  defaultBaseRef,
+  parseRange,
+  resolveRange,
+  BadRangeError,
+} from './diff.js';
 export { buildReviewPlan } from './plan.js';
 export {
   renderReviewPlan,
@@ -29,6 +45,7 @@ export {
 } from './render.js';
 export { ensureIgnored } from './gitignore.js';
 export {
+  currentBranchPullRequest,
   fetchPullRequest,
   githubSlug,
   githubToken,
@@ -61,7 +78,7 @@ const MANIFESTS = /(^|\/)(package\.json|pyproject\.toml|requirements[\w.-]*\.txt
  */
 export async function review(
   dir: string,
-  rangeSpec: string,
+  rangeSpec?: string,
   opts: ReviewOptions = {},
 ): Promise<ReviewFacts> {
   const gaps: Gap[] = [];
@@ -72,12 +89,15 @@ export async function review(
   const collected = await collect(dir, opts);
   const root = collected.repo.root;
 
+  const given = rangeSpec?.trim();
+  const spec = given && given !== '' ? given : await inferRange(root);
+
   // A bare number names a pull request, which has to be fetched before there
   // is anything local to diff — a fork's branch is not in this clone at all.
   let pullRequest: PullRequestFacts | null = null;
-  let effectiveSpec = rangeSpec;
-  if (isPullRequestRef(rangeSpec)) {
-    const number = pullRequestNumber(rangeSpec);
+  let effectiveSpec = spec;
+  if (isPullRequestRef(spec)) {
+    const number = pullRequestNumber(spec);
     pullRequest = await fetchPullRequest(root, number);
     const refs = await fetchPullRequestRefs(root, number, pullRequest.baseRef);
     effectiveSpec = `${refs.baseRef}..${refs.headRef}`;
@@ -170,6 +190,46 @@ export async function review(
     addedDependencies,
     gaps: [...gaps, ...collected.gaps.filter((g) => CARRIED_GAPS.has(g.kind))],
   };
+}
+
+/**
+ * Work out what to review when the caller named nothing.
+ *
+ * The pull request open for the current branch first, because that is what the
+ * user means the overwhelming majority of the time and `gh` already knows the
+ * number. Failing that, the branch against whatever it would be merged into —
+ * which is the pre-pull-request case, and needs no GitHub access at all.
+ *
+ * Refusing is the last resort, and it says which of the two paths was
+ * unavailable rather than only that something went wrong.
+ */
+export async function inferRange(root: string): Promise<string> {
+  const number = await currentBranchPullRequest(root);
+  if (number !== null) return String(number);
+
+  const branch = await currentBranch(root);
+  const base = await defaultBaseRef(root);
+
+  if (branch === null) {
+    throw new BadRangeError(
+      '(nothing given)',
+      'HEAD is detached, so there is no branch to review. Name a pull request or a range, e.g. `pr-review 42` or `pr-review main..HEAD`',
+    );
+  }
+  if (base === null) {
+    throw new BadRangeError(
+      '(nothing given)',
+      'no default branch could be found to compare against. Name a range, e.g. `pr-review main..HEAD`',
+    );
+  }
+  if (branch === base || `origin/${branch}` === base) {
+    throw new BadRangeError(
+      '(nothing given)',
+      `you are on \`${branch}\`, which is the branch changes are merged into — there is nothing to review against it. Check out the branch you want reviewed, or name a range`,
+    );
+  }
+
+  return `${base}..HEAD`;
 }
 
 /**

@@ -93,12 +93,21 @@ When the user asks you to review a pull request or a branch:
 1. Derive what can be measured, and generate the review:
 
    \`\`\`sh
-   ${command} pr-review 1234           # a pull request, by number
+   ${command} pr-review                # the pull request for the current branch
+   ${command} pr-review 1234           # a specific pull request, by number
    ${command} pr-review main..HEAD     # a branch, before it is raised
    \`\`\`
 
+   With no argument it finds the pull request open for the branch you are on,
+   falling back to that branch against its default base. Pass a number only
+   when reviewing something other than the current branch.
+
    This writes \`.groundtruth/review/<sha>/plan.md\`. It reads the repository and
    GitHub; it changes no code and calls no model.
+
+   It also adds two lines to the project's \`.gitignore\` so generated reviews
+   are not committed. If the user is working on a branch they are about to
+   commit from, pass \`--no-gitignore\` and leave their file alone.
 
 2. Read that plan and carry out every phase in order, exactly as with \`onboard\`.
 

@@ -105,6 +105,28 @@ export function pullRequestNumber(spec: string): number {
   return Number.parseInt(spec.trim().replace(/^#/, ''), 10);
 }
 
+/**
+ * The pull request open for the branch currently checked out, if there is one.
+ *
+ * `gh pr view` with no number already answers this, so the number a user would
+ * otherwise have to look up and type is available for free. Any failure — no
+ * pull request, no gh, no network — is a null rather than an error, because
+ * this is only ever used to guess a default that the caller can fall back from.
+ */
+export async function currentBranchPullRequest(root: string): Promise<number | null> {
+  if (!(await hasGh())) return null;
+  try {
+    const { stdout } = await execa('gh', ['pr', 'view', '--json', 'number'], {
+      cwd: root,
+      timeout: 20_000,
+    });
+    const json = JSON.parse(stdout) as { number?: unknown };
+    return typeof json.number === 'number' ? json.number : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether the `gh` CLI is installed and can be run. */
 export async function hasGh(): Promise<boolean> {
   try {

@@ -306,13 +306,13 @@ cli
   });
 
 cli
-  .command('pr-review <range> [dir]', 'Derive what can be measured about one change (branch or PR)')
+  .command('pr-review [range] [dir]', 'Derive what can be measured about one change (defaults to this branch)')
   .option('--json', 'Print the review facts as JSON')
   .option('--depth <n>', 'Hops to follow when computing blast radius', { default: 4 })
   .option('--max-commits <n>', 'Cap the history walk', { default: 10_000 })
   .option('--facts-only', 'Print the measurements without writing a plan')
   .option('--no-gitignore', 'Do not add the review file pattern to .gitignore')
-  .action(async (range: string, dir: string | undefined, options: Record<string, unknown>) => {
+  .action(async (range: string | undefined, dir: string | undefined, options: Record<string, unknown>) => {
     const target = path.resolve(dir ?? process.cwd());
     const root = await repoRoot(target);
     const facts = await review(target, range, {

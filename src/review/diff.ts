@@ -35,6 +35,31 @@ export function parseRange(spec: string): { baseRef: string; headRef: string } {
 }
 
 /**
+ * The branch a change would be merged into.
+ *
+ * Read from the remote's own HEAD where the clone records it, since a project
+ * whose default branch is not `main` is common enough that guessing would be
+ * wrong regularly. The name list is only a fallback for clones that never
+ * fetched the symbolic ref.
+ */
+export async function defaultBaseRef(root: string): Promise<string | null> {
+  const symbolic = await gitOrNull(root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+  if (symbolic?.trim()) return symbolic.trim().replace(/^refs\/remotes\//, '');
+
+  for (const candidate of ['origin/main', 'origin/master', 'main', 'master']) {
+    const exists = await gitOrNull(root, ['rev-parse', '--verify', `${candidate}^{commit}`]);
+    if (exists?.trim()) return candidate;
+  }
+  return null;
+}
+
+/** The branch currently checked out, or null when HEAD is detached. */
+export async function currentBranch(root: string): Promise<string | null> {
+  const name = (await gitOrNull(root, ['rev-parse', '--abbrev-ref', 'HEAD']))?.trim();
+  return !name || name === 'HEAD' ? null : name;
+}
+
+/**
  * Resolve a range to the two commits the review actually spans.
  *
  * The base is the merge base rather than the base ref's tip. A branch open for

@@ -1,5 +1,5 @@
 import type { PlanPhase } from '../plan/types.js';
-import { buildReviewPlan } from './plan.js';
+import { buildReviewPlan, needsCheckpoints } from './plan.js';
 import type { ReviewFacts } from './types.js';
 
 /** Where the agent writes the finished review. Repo root, one per change. */
@@ -44,6 +44,7 @@ export function renderReviewPlan(r: ReviewFacts): string {
   const out: string[] = [];
   const w = (s = '') => out.push(s);
   const phases = buildReviewPlan(r);
+  const checkpointed = needsCheckpoints(r);
   const reviewFile = reviewFileFor(r.range.head);
 
   w(`# Review${r.repoName ? ` — ${r.repoName}` : ''}${r.pullRequest ? ` #${r.pullRequest.number}` : ''}`);
@@ -67,8 +68,14 @@ export function renderReviewPlan(r: ReviewFacts): string {
   w(`## How to run this`);
   w();
   w(`- Work through every phase below in order, without stopping to ask.`);
-  w(`- **Before starting a phase, check whether its output file already exists.** If it does and it is complete, skip it — a previous run did it.`);
-  w(`- Write each phase's conclusions to its output file before starting the next, then drop the raw material from working memory.`);
+
+  if (checkpointed) {
+    w(`- **Before starting a phase, check whether its output file already exists.** If it does and it is complete, skip it — a previous run did it.`);
+    w(`- Write each phase's conclusions to its output file before starting the next, then drop the raw material from working memory.`);
+  } else {
+    w(`- This change is small enough to review in one sitting, so the phases write no intermediate files. Carry your conclusions from each phase forward in context, and write only the final review.`);
+  }
+
   w(`- Everything under "What was measured" came from git history and the import graph. Those numbers are reliable — and they measure **reach**, never **severity**. Nothing in them says whether a change is dangerous. That judgement is yours, and it has to come from reading the code.`);
   w(`- The description and commit messages state intent. They are claims by their author, not measurements. Where they and the diff disagree, the diff wins, and the disagreement is a finding.`);
   w(`- Report only what you can support. A defect you cannot give a failing case for is a suspicion, and must be labelled as one.`);
@@ -108,7 +115,11 @@ export function renderReviewPlan(r: ReviewFacts): string {
     w();
     w(phase.rationale);
     w();
-    w(`**Write your conclusions to \`${phase.output}\`.**`);
+    w(
+      phase.output
+        ? `**Write your conclusions to \`${phase.output}\`.**`
+        : `**Keep your conclusions in context for the phases that follow — do not write a file for this phase.**`,
+    );
     w();
     w(`### Do`);
     w();

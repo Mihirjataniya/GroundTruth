@@ -19,7 +19,12 @@ import { blastRadiusOf, computeBlast, reverseGraph } from '../src/review/blast.j
 import { computeOmissions, OMISSION_DEFAULTS } from '../src/review/omissions.js';
 import { parseRange } from '../src/review/diff.js';
 import { isRunnerReached } from '../src/review/index.js';
-import { buildReviewPlan } from '../src/review/plan.js';
+import {
+  buildReviewPlan,
+  needsCheckpoints,
+  CHECKPOINT_FILES,
+  CHECKPOINT_LINES,
+} from '../src/review/plan.js';
 import type { CommitFact, ImportEdge } from '../src/types.js';
 import type { ReviewFacts } from '../src/review/types.js';
 
@@ -505,5 +510,67 @@ describe('prompt portability', () => {
     for (const leak of ['SVG', 'landing page', 'React', 'config/index.ts', 'auth store']) {
       expect(instructions).not.toContain(leak);
     }
+  });
+});
+
+describe('needsCheckpoints', () => {
+  const base = {
+    schemaVersion: 1,
+    range: { base: 'a'.repeat(40), head: 'b'.repeat(40), baseRef: 'main', headRef: 'HEAD' },
+    repoName: 'demo',
+    commits: [{ sha: 'c'.repeat(40), at: 1, authorEmail: 'x@y.z', subject: 'fix', body: '' }],
+    blast: [],
+    omissions: [],
+    newModuleEdges: [],
+    unreferenced: [],
+    addedDependencies: [],
+    gaps: [],
+  };
+
+  const withFiles = (n: number, lines = 10): ReviewFacts => ({
+    ...base,
+    files: Array.from({ length: n }, (_, i) => ({
+      path: `src/f${i}.ts`,
+      status: 'modified' as const,
+      added: lines,
+      deleted: 0,
+    })),
+  });
+
+  it('writes nothing extra for a small change', () => {
+    // Five scratch files to review two is ceremony, and the reader then has to
+    // be told which of them to ignore.
+    expect(needsCheckpoints(withFiles(2))).toBe(false);
+    expect(buildReviewPlan(withFiles(2)).every((p) => p.id === '05-verdict' || p.output === '')).toBe(
+      true,
+    );
+  });
+
+  it('checkpoints once there are many files', () => {
+    expect(needsCheckpoints(withFiles(CHECKPOINT_FILES + 1))).toBe(true);
+  });
+
+  it('checkpoints on a couple of enormous files too', () => {
+    // Two files can exhaust a sitting as surely as twenty; a file count alone
+    // would miss it.
+    expect(needsCheckpoints(withFiles(2, CHECKPOINT_LINES))).toBe(true);
+  });
+
+  it('still writes the review itself either way', () => {
+    for (const facts of [withFiles(2), withFiles(CHECKPOINT_FILES + 1)]) {
+      const verdict = buildReviewPlan(facts).find((p) => p.id === '05-verdict');
+      expect(verdict!.output).toBe(reviewFileFor(facts.range.head));
+    }
+  });
+
+  it('tells the agent to hold conclusions in context when it writes no notes', () => {
+    const markdown = renderReviewPlan(withFiles(2));
+    expect(markdown).toContain('Keep your conclusions in context');
+    expect(markdown).not.toContain('check whether its output file already exists');
+  });
+
+  it('keeps the resume rule when the run is long enough to need it', () => {
+    const markdown = renderReviewPlan(withFiles(CHECKPOINT_FILES + 1));
+    expect(markdown).toContain('check whether its output file already exists');
   });
 });

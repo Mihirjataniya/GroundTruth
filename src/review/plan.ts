@@ -5,6 +5,29 @@ import type { ReviewFacts } from './types.js';
 const MAX_LISTED = 12;
 
 /**
+ * Beyond this, a review is long enough that checkpoints pay for themselves.
+ *
+ * Below it they do not: a handful of files is one comfortable sitting, the
+ * agent never has to drop anything from context, and a run that short is not
+ * going to be interrupted. Writing five scratch files to review two is ceremony
+ * — it clutters the repository and the reader has to be told which of them to
+ * ignore. Above it the calculus inverts: context genuinely runs out, and dying
+ * at the last phase with nothing on disk means starting over.
+ *
+ * Both axes matter. Twenty small files and two enormous ones are each capable
+ * of exhausting a sitting, and neither number catches both.
+ */
+export const CHECKPOINT_FILES = 20;
+export const CHECKPOINT_LINES = 1500;
+
+/** Whether this change is large enough that phase notes earn their keep. */
+export function needsCheckpoints(r: ReviewFacts): boolean {
+  if (r.files.length > CHECKPOINT_FILES) return true;
+  const lines = r.files.reduce((n, f) => n + (f.added ?? 0) + (f.deleted ?? 0), 0);
+  return lines > CHECKPOINT_LINES;
+}
+
+/**
  * The investigation an agent carries out on one change.
  *
  * Same shape as the onboarding plan and for the same reason: phases run back to
@@ -14,7 +37,9 @@ const MAX_LISTED = 12;
  * a reviewer most wants and the one no tool can derive.
  */
 export function buildReviewPlan(r: ReviewFacts): PlanPhase[] {
-  const notes = reviewDirFor(r.range.head);
+  // An empty output means "keep this in context"; the renderer says so rather
+  // than naming a file.
+  const notes = needsCheckpoints(r) ? reviewDirFor(r.range.head) : '';
   const phases: PlanPhase[] = [];
 
   phases.push(intentPhase(r, notes));
@@ -49,7 +74,7 @@ function intentPhase(r: ReviewFacts, notes: string): PlanPhase {
       `${r.commits.length} commit${r.commits.length === 1 ? '' : 's'} on this branch. The messages below state ` +
       `intent — which is a claim by their author, not a measurement. Whether the change actually does this is ` +
       `what the rest of the review establishes.`,
-    output: `${notes}/00-intent.md`,
+    output: notes ? `${notes}/00-intent.md` : '',
     instructions: [
       'Read the commit messages, and the pull request description if one was supplied.',
       'State in one paragraph what the author says this change is for, and what problem they say it solves.',
@@ -107,7 +132,7 @@ function diffPhase(r: ReviewFacts, notes: string): PlanPhase {
     rationale:
       `${r.files.length} file${r.files.length === 1 ? '' : 's'} changed. This is the core of the review: read what ` +
       `the change actually does, rather than what it was said to do.`,
-    output: `${notes}/01-diff.md`,
+    output: notes ? `${notes}/01-diff.md` : '',
     instructions: [
       'Read every changed file, in full where it is short and around the change where it is long. A hunk read without its surroundings is how a reviewer misses that a variable is reused, a lock is already held, or an early return skips the new code.',
       'Look for defects of every kind, and be specific about each: logic errors, off-by-one and boundary conditions, null and undefined handling, error paths that swallow or mishandle failures, race conditions and ordering assumptions, resource leaks, unbounded growth, incorrect types, and behaviour that changes for existing callers without their knowing.',
@@ -148,7 +173,7 @@ function blastPhase(r: ReviewFacts, notes: string): PlanPhase | null {
     rationale:
       `These files are imported elsewhere, so a mistake in them does not stay where it was made. The counts are ` +
       `measured from the import graph — they say how far a change travels, not how much damage it does.`,
-    output: `${notes}/02-blast.md`,
+    output: notes ? `${notes}/02-blast.md` : '',
     instructions: [
       'For each changed file with importers, open the files that import it and check whether the change is safe for them.',
       'Pay attention to changed function signatures, changed return shapes, changed defaults, changed error behaviour, and anything that was previously always true and now is not.',
@@ -180,7 +205,7 @@ function omissionPhase(r: ReviewFacts, notes: string): PlanPhase | null {
       `This comes from commit history, not from the diff or the imports. When a file has changed alongside another ` +
       `almost every time, and this change touches one without the other, that is worth a look — most often a missing ` +
       `test, an unupdated schema, or documentation left behind.`,
-    output: `${notes}/03-omissions.md`,
+    output: notes ? `${notes}/03-omissions.md` : '',
     instructions: [
       'For each pair, work out why those files normally move together.',
       'Then decide whether this change genuinely does not need the companion, or whether it was forgotten.',
@@ -223,7 +248,7 @@ function newFilePhase(r: ReviewFacts, notes: string): PlanPhase | null {
       `New files have no history, nothing imports them yet, and no co-change pattern. Every measurement in this ` +
       `review is silent about them, so they have to be judged by reading them against the code already here. ` +
       `This is the part of the review where the numbers help least and care matters most.`,
-    output: `${notes}/04-new-files.md`,
+    output: notes ? `${notes}/04-new-files.md` : '',
     instructions: [
       'Read each new file in full.',
       'Establish that it is reached at all — find what imports, registers, routes to, or invokes it. A file nothing reaches is either dead code or wired up by a mechanism worth naming.',
