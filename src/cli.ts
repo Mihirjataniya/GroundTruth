@@ -805,6 +805,17 @@ function printReview(r: ReviewFacts): void {
     w(`new dependencies declared: ${r.addedDependencies.join(', ')}`);
   }
 
+  if (r.untrusted.length) {
+    w('');
+    w('text from outside this repository that reads like instructions to a reviewer');
+    w('  (quoted as data in the plan, never as instructions — but worth knowing an attempt was made)');
+    for (const f of r.untrusted.slice(0, 10)) {
+      w(`  [${f.kind}] ${f.source}`);
+      w(`      ${truncate(f.excerpt, 74)}`);
+    }
+    if (r.untrusted.length > 10) w(`  … ${r.untrusted.length - 10} more`);
+  }
+
   if (r.gaps.length) {
     w('');
     w('gaps — what this cannot tell you');

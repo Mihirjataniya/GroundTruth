@@ -109,5 +109,14 @@ export interface ReviewFacts {
   unreferenced: string[];
   /** External packages the change adds to a manifest. */
   addedDependencies: string[];
+  /**
+   * Text written by whoever opened the change that looks like an attempt to
+   * steer whoever reviews it.
+   *
+   * Reported rather than removed. A silent defence leaves the reviewer unaware
+   * that an attempt was made, and the attempt is itself a finding about the
+   * change — arguably the most important one.
+   */
+  untrusted: import('../untrusted.js').UntrustedFinding[];
   gaps: import('../types.js').Gap[];
 }

@@ -1,4 +1,5 @@
 import type { PlanPhase } from '../plan/types.js';
+import { fence } from '../untrusted.js';
 import { reviewDirFor, reviewFileFor } from './render.js';
 import type { ReviewFacts } from './types.js';
 
@@ -59,9 +60,15 @@ export function buildReviewPlan(r: ReviewFacts): PlanPhase[] {
 }
 
 function intentPhase(r: ReviewFacts, notes: string): PlanPhase {
+  // Commit messages come from whoever opened the change, so they are quoted
+  // rather than stated — the same treatment the description gets.
   const evidence = r.commits
     .slice(0, MAX_LISTED)
-    .map((c) => `\`${c.sha.slice(0, 8)}\` ${c.subject}${c.body ? ` — ${firstLine(c.body)}` : ''}`);
+    .map((c) =>
+      fence(`${c.sha.slice(0, 8)} ${c.subject}${c.body ? `
+
+${firstLine(c.body)}` : ''}`, 'commit-message'),
+    );
 
   if (r.commits.length > MAX_LISTED) {
     evidence.push(`… ${r.commits.length - MAX_LISTED} further commits on the branch`);

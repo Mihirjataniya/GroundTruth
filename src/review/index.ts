@@ -19,6 +19,7 @@ import {
   pullRequestNumber,
   type PullRequestFacts,
 } from './github.js';
+import { scanUntrusted, type UntrustedFinding } from '../untrusted.js';
 import { computeOmissions, OMISSION_DEFAULTS } from './omissions.js';
 import { REVIEW_SCHEMA_VERSION, type ReviewFacts } from './types.js';
 
@@ -56,6 +57,8 @@ export {
   PullRequestUnavailableError,
 } from './github.js';
 export type { PullRequestFacts } from './github.js';
+export { scanUntrusted, fence, fencePreamble, revealInvisible } from '../untrusted.js';
+export type { UntrustedFinding } from '../untrusted.js';
 
 export interface ReviewOptions extends CollectOptions {
   /** Hops followed when computing blast radius. */
@@ -141,6 +144,33 @@ export async function review(
 
   const addedDependencies = await findAddedDependencies(root, range, diff.files.map((f) => f.path));
 
+  // Everything an outsider wrote, checked before any of it reaches the agent.
+  const untrusted: UntrustedFinding[] = [];
+  if (pullRequest) {
+    untrusted.push(...scanUntrusted(pullRequest.title, 'pull request title'));
+    untrusted.push(...scanUntrusted(pullRequest.body, 'pull request description'));
+    for (const comment of pullRequest.comments) {
+      untrusted.push(...scanUntrusted(comment.body, `comment by @${comment.author ?? 'unknown'}`));
+    }
+  }
+  for (const commit of rangeCommits.commits) {
+    untrusted.push(
+      ...scanUntrusted(`${commit.subject}
+${commit.body}`, `commit ${commit.sha.slice(0, 8)}`),
+    );
+  }
+
+  if (untrusted.length > 0) {
+    gaps.push({
+      kind: 'untrusted-content-flagged',
+      detail:
+        'Text written by whoever opened this change contains passages shaped like instructions to whoever reviews it — ' +
+        `${[...new Set(untrusted.map((f) => f.kind))].join(', ')}. It is quoted as data in the plan and never as instructions, ` +
+        'but the attempt itself is worth reporting in the review.',
+      count: untrusted.length,
+    });
+  }
+
   if (collected.repo.shallow) {
     gaps.push({
       kind: 'shallow-clone',
@@ -188,6 +218,7 @@ export async function review(
     newModuleEdges,
     unreferenced,
     addedDependencies,
+    untrusted,
     gaps: [...gaps, ...collected.gaps.filter((g) => CARRIED_GAPS.has(g.kind))],
   };
 }
